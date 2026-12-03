@@ -67,6 +67,8 @@ flutter:
 
   shaders:
     - shaders/steiner_frame.frag
+    - shaders/papercut_paper.frag
+    - shaders/watercolor_plate.frag
 
   # To add assets to your application, add an assets section, like this:
   assets:

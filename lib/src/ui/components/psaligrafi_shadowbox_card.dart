@@ -1,0 +1,3337 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_fonts/google_fonts.dart';
+
+import '../../core/models/models.dart';
+import 'plant_quality_card.dart';
+
+/// Cached [ui.FragmentProgram] for the cold-pressed cotton paper shader.
+ui.FragmentProgram? _papercutPaperProgram;
+
+/// Cached [ui.FragmentProgram] for staining black-background watercolor
+/// illustrations cleanly onto the cream archival backplate.
+ui.FragmentProgram? _watercolorPlateProgram;
+
+/// App-wide cache of decoded botanical watercolor illustrations (`assets/icons/*.png`).
+final Map<String, ui.Image> _botanicalImageCache = {};
+
+/// In-flight asset decode futures keyed by asset path to avoid duplicate work.
+final Map<String, Future<ui.Image?>> _botanicalImageLoads = {};
+
+/// Asynchronously loads `shaders/papercut_paper.frag` for matte cotton cardstock
+/// rendering across the layered Psaligrafi shadowbox.
+Future<ui.FragmentProgram?> loadPapercutPaperShader() async {
+  if (_papercutPaperProgram != null) return _papercutPaperProgram;
+  try {
+    _papercutPaperProgram = await ui.FragmentProgram.fromAsset(
+      'shaders/papercut_paper.frag',
+    );
+    return _papercutPaperProgram;
+  } catch (e) {
+    debugPrint('Could not load papercut_paper.frag (using fallback): $e');
+    return null;
+  }
+}
+
+/// Asynchronously loads `shaders/watercolor_plate.frag` for compositing the
+/// botanical watercolor illustrations directly onto the cream cotton backplate.
+Future<ui.FragmentProgram?> loadWatercolorPlateShader() async {
+  if (_watercolorPlateProgram != null) return _watercolorPlateProgram;
+  try {
+    _watercolorPlateProgram = await ui.FragmentProgram.fromAsset(
+      'shaders/watercolor_plate.frag',
+    );
+    return _watercolorPlateProgram;
+  } catch (e) {
+    debugPrint('Could not load watercolor_plate.frag (using fallback): $e');
+    return null;
+  }
+}
+
+/// Resolves the botanical watercolor asset path for [quality] and [isGrayDay].
+String _botanicalAssetPath(PlantQuality quality, bool isGrayDay) {
+  if (isGrayDay) return 'assets/icons/gray_day.png';
+  switch (quality) {
+    case PlantQuality.root:
+      return 'assets/icons/root.png';
+    case PlantQuality.leaf:
+      return 'assets/icons/leaf.png';
+    case PlantQuality.flower:
+      return 'assets/icons/flower.png';
+    case PlantQuality.fruit:
+      return 'assets/icons/fruit.png';
+    case PlantQuality.none:
+      return 'assets/icons/none.png';
+  }
+}
+
+/// Per-element watercolor calibration on the cream archival backplate.
+final class _WatercolorPlateSpec {
+  final double pigmentBoost;
+  final double heightScale;
+  final double aspectScale;
+  final double verticalShift;
+  final double watermarkOpacity;
+
+  const _WatercolorPlateSpec({
+    required this.pigmentBoost,
+    required this.heightScale,
+    required this.aspectScale,
+    required this.verticalShift,
+    required this.watermarkOpacity,
+  });
+
+  factory _WatercolorPlateSpec.forInfo(PlantQuality quality, bool isGrayDay) {
+    if (isGrayDay) {
+      return const _WatercolorPlateSpec(
+        pigmentBoost: 0.72,
+        heightScale: 1.18,
+        aspectScale: 1.0,
+        verticalShift: 0.0,
+        watermarkOpacity: 0.48,
+      );
+    }
+    switch (quality) {
+      case PlantQuality.flower:
+        // Pale blush peony: boost chroma/depth so petals glow warmly on cream,
+        // and tuck the stem base seamlessly behind the lower papercut rim.
+        return const _WatercolorPlateSpec(
+          pigmentBoost: 0.90,
+          heightScale: 1.34,
+          aspectScale: 1.0,
+          verticalShift: 6.0,
+          watermarkOpacity: 0.72,
+        );
+      case PlantQuality.leaf:
+        // Wide sweeping emerald spray: generous horizontal reach with clear tint.
+        return const _WatercolorPlateSpec(
+          pigmentBoost: 0.36,
+          heightScale: 1.34,
+          aspectScale: 1.10,
+          verticalShift: 0.0,
+          watermarkOpacity: 0.56,
+        );
+      case PlantQuality.root:
+        // Tree-root web has ~7% vertical padding inside the square PNG:
+        // scale slightly taller so trunk & deep roots tuck cleanly behind both
+        // the upper and lower papercut rims with no visible cut edge.
+        return const _WatercolorPlateSpec(
+          pigmentBoost: 0.14,
+          heightScale: 1.50,
+          aspectScale: 1.0,
+          verticalShift: 6.0,
+          watermarkOpacity: 0.42,
+        );
+      case PlantQuality.fruit:
+        // High-contrast golden-crimson fruit: keep radiant in split mode,
+        // softer wash behind letters when centered on mobile.
+        return const _WatercolorPlateSpec(
+          pigmentBoost: 0.22,
+          heightScale: 1.32,
+          aspectScale: 1.0,
+          verticalShift: 2.0,
+          watermarkOpacity: 0.44,
+        );
+      case PlantQuality.none:
+        return const _WatercolorPlateSpec(
+          pigmentBoost: 0.72,
+          heightScale: 1.18,
+          aspectScale: 1.0,
+          verticalShift: 0.0,
+          watermarkOpacity: 0.48,
+        );
+    }
+  }
+}
+
+/// Loads and caches the decoded [ui.Image] for [assetPath] from `rootBundle`.
+Future<ui.Image?> _loadBotanicalImage(String assetPath) {
+  final cached = _botanicalImageCache[assetPath];
+  if (cached != null) return Future.value(cached);
+
+  final inFlight = _botanicalImageLoads[assetPath];
+  if (inFlight != null) return inFlight;
+
+  final future = () async {
+    try {
+      final data = await rootBundle.load(assetPath);
+      final codec = await ui.instantiateImageCodec(data.buffer.asUint8List());
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      _botanicalImageCache[assetPath] = frame.image;
+      return frame.image;
+    } catch (e) {
+      debugPrint('Could not load botanical illustration $assetPath: $e');
+      return null;
+    } finally {
+      unawaited(_botanicalImageLoads.remove(assetPath));
+    }
+  }();
+
+  _botanicalImageLoads[assetPath] = future;
+  return future;
+}
+
+/// Preloads the shaders and botanical watercolor illustration for [info]
+/// (or all elements when [info] is omitted).
+Future<void> precachePsaligrafiAssets([CalendarInfo? info]) async {
+  await Future.wait([loadPapercutPaperShader(), loadWatercolorPlateShader()]);
+  if (info != null) {
+    await _loadBotanicalImage(
+      _botanicalAssetPath(info.quality, info.isGrayDay),
+    );
+    return;
+  }
+  await Future.wait([
+    _loadBotanicalImage('assets/icons/leaf.png'),
+    _loadBotanicalImage('assets/icons/root.png'),
+    _loadBotanicalImage('assets/icons/flower.png'),
+    _loadBotanicalImage('assets/icons/fruit.png'),
+    _loadBotanicalImage('assets/icons/gray_day.png'),
+    _loadBotanicalImage('assets/icons/none.png'),
+  ]);
+}
+
+/// Placement of the original hand-painted watercolor illustration on the cream
+/// archival backplate underneath the five paper-cut layers and their shadows.
+enum PsaligrafiArtworkLayout {
+  /// Places the vivid, unobstructed watercolor plate alongside the editorial
+  /// typography on tablet/desktop (`>= 580px`), smoothly centering it behind
+  /// the title on compact phone viewports.
+  editorialSplit,
+
+  /// Centers the watercolor plate directly behind the typography across all
+  /// widths with a soft cream legibility reserve behind the letters.
+  centeredPlate,
+
+  /// Pure dyed cotton cardstock and cream backplate with no underlying painting.
+  none,
+}
+
+/// Adaptive full-width layered botanical papercut shadowbox (*Psaligrafi*).
+///
+/// Renders five stacked sheets of matte hand-cut cotton cardstock over a warm
+/// archival cream backplate. Paper ledge depths and botanical silhouettes stay
+/// at natural physical scale as the viewport widens from phone to desktop,
+/// progressively unfolding side wing foliage and mid-span sprigs while keeping
+/// the center typography stage unobstructed.
+///
+/// Real-time directional sunlight (morning East, solar noon, late-afternoon
+/// West, and nocturnal moonlight) drives multi-depth cast shadows, 1px sunlit
+/// cut-edge highlights, and matte raking cotton-paper illumination.
+final class PsaligrafiShadowboxCard extends StatefulWidget {
+  /// Biodynamic calendar quality and cosmic context for the selected moment.
+  final CalendarInfo info;
+
+  /// Selected timestamp driving the solar/lunar light angle and paper warmth.
+  ///
+  /// When omitted, captures [DateTime.now] once when the widget is first built.
+  final DateTime? selectedTime;
+
+  /// Optional explicit height override.
+  ///
+  /// When omitted, height adapts compactly and continuously across phone,
+  /// tablet, and desktop widths (`228..256px`) so the timeline below stays
+  /// visible above the fold.
+  final double? height;
+
+  /// Whether to show the subtle editorial subtitle under the main day title.
+  final bool showSubtitle;
+
+  /// How the original hand-painted watercolor illustration (`assets/icons/*.png`)
+  /// is incorporated onto the cream backplate beneath the papercut layers.
+  final PsaligrafiArtworkLayout artworkLayout;
+
+  /// Creates a [PsaligrafiShadowboxCard].
+  const PsaligrafiShadowboxCard({
+    super.key,
+    required this.info,
+    this.selectedTime,
+    this.height,
+    this.showSubtitle = true,
+    this.artworkLayout = PsaligrafiArtworkLayout.centeredPlate,
+  });
+
+  /// Computes the default adaptive height for a given card [width].
+  static double heightFor(double width) {
+    if (width < 460.0) {
+      return (width * 0.60).clamp(228.0, 238.0);
+    }
+    return 238.0 + ((width - 460.0) / 720.0).clamp(0.0, 1.0) * 18.0;
+  }
+
+  @override
+  State<PsaligrafiShadowboxCard> createState() =>
+      _PsaligrafiShadowboxCardState();
+}
+
+final class _PsaligrafiShadowboxCardState
+    extends State<PsaligrafiShadowboxCard> {
+  static const int _sheetCount = 5;
+  static const int _totalShaderLayers = _sheetCount + 1; // 5 sheets + backplate
+
+  List<ui.FragmentShader>? _layerShaders;
+  ui.FragmentShader? _watercolorShader;
+  ui.Image? _artworkImage;
+  String? _loadedAssetPath;
+  late final DateTime _fallbackTime = DateTime.now();
+
+  // Cached geometry keyed by rounded viewport dimensions & active element.
+  _PsaligrafiGeometryKey? _cachedGeometryKey;
+  _PsaligrafiGeometry? _cachedGeometry;
+
+  @override
+  void initState() {
+    super.initState();
+    _initShaders();
+    _initArtworkImage();
+  }
+
+  @override
+  void didUpdateWidget(covariant PsaligrafiShadowboxCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.info.quality != oldWidget.info.quality ||
+        widget.info.isGrayDay != oldWidget.info.isGrayDay ||
+        widget.artworkLayout != oldWidget.artworkLayout) {
+      _initArtworkImage();
+    }
+  }
+
+  Future<void> _initShaders() async {
+    final cachedPaper = _papercutPaperProgram;
+    final cachedPlate = _watercolorPlateProgram;
+    if (cachedPaper != null) {
+      _layerShaders = List.generate(
+        _totalShaderLayers,
+        (_) => cachedPaper.fragmentShader(),
+        growable: false,
+      );
+    }
+    if (cachedPlate != null) {
+      _watercolorShader = cachedPlate.fragmentShader();
+    }
+    if (_layerShaders != null && _watercolorShader != null) return;
+
+    final results = await Future.wait([
+      cachedPaper != null
+          ? Future.value(cachedPaper)
+          : loadPapercutPaperShader(),
+      cachedPlate != null
+          ? Future.value(cachedPlate)
+          : loadWatercolorPlateShader(),
+    ]);
+    if (!mounted) return;
+    final paperProg = results[0];
+    final plateProg = results[1];
+    setState(() {
+      if (_layerShaders == null && paperProg != null) {
+        _layerShaders = List.generate(
+          _totalShaderLayers,
+          (_) => paperProg.fragmentShader(),
+          growable: false,
+        );
+      }
+      if (_watercolorShader == null && plateProg != null) {
+        _watercolorShader = plateProg.fragmentShader();
+      }
+    });
+  }
+
+  Future<void> _initArtworkImage() async {
+    if (widget.artworkLayout == PsaligrafiArtworkLayout.none) return;
+    final path = _botanicalAssetPath(
+      widget.info.quality,
+      widget.info.isGrayDay,
+    );
+    if (_loadedAssetPath == path && _artworkImage != null) return;
+
+    final cached = _botanicalImageCache[path];
+    if (cached != null) {
+      _loadedAssetPath = path;
+      _artworkImage = cached;
+      return;
+    }
+
+    // Avoid flashing the previous element's painting while the new asset loads.
+    if (_artworkImage != null && _loadedAssetPath != path) {
+      _artworkImage = null;
+      _loadedAssetPath = null;
+    }
+
+    final img = await _loadBotanicalImage(path);
+    if (!mounted) return;
+    // Guard against stale async completion after element changed.
+    final currentPath = _botanicalAssetPath(
+      widget.info.quality,
+      widget.info.isGrayDay,
+    );
+    if (currentPath != path) return;
+    setState(() {
+      _loadedAssetPath = img != null ? path : null;
+      _artworkImage = img;
+    });
+  }
+
+  @override
+  void dispose() {
+    final shaders = _layerShaders;
+    if (shaders != null) {
+      for (final shader in shaders) {
+        shader.dispose();
+      }
+    }
+    _watercolorShader?.dispose();
+    super.dispose();
+  }
+
+  _PsaligrafiGeometry _resolveGeometry({
+    required Size size,
+    required PlantQuality quality,
+    required bool isGrayDay,
+  }) {
+    final key = _PsaligrafiGeometryKey(
+      width: size.width.round(),
+      height: size.height.round(),
+      quality: quality,
+      isGrayDay: isGrayDay,
+    );
+    if (_cachedGeometryKey == key && _cachedGeometry != null) {
+      return _cachedGeometry!;
+    }
+    final built = _PsaligrafiGeometry.build(
+      size: size,
+      quality: quality,
+      isGrayDay: isGrayDay,
+    );
+    _cachedGeometryKey = key;
+    _cachedGeometry = built;
+    return built;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final info = widget.info;
+    final palette = _PsaligrafiPalette.forInfo(info);
+    final copy = _PsaligrafiCopy.fromInfo(info);
+    final selectedTime = widget.selectedTime ?? _fallbackTime;
+    final light = _PsaligrafiLightState.compute(selectedTime, info);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final double width = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 400.0;
+        final double height =
+            widget.height ?? PsaligrafiShadowboxCard.heightFor(width);
+
+        final size = Size(width, height);
+        final geometry = _resolveGeometry(
+          size: size,
+          quality: info.quality,
+          isGrayDay: info.isGrayDay,
+        );
+
+        final isCompact = width < 440.0;
+        final isWide = width >= 760.0;
+        final artSpec = _WatercolorPlateSpec.forInfo(
+          info.quality,
+          info.isGrayDay,
+        );
+        final useSplitLayout =
+            widget.artworkLayout == PsaligrafiArtworkLayout.editorialSplit &&
+            width >= 580.0;
+        final hasBackdropArt =
+            widget.artworkLayout != PsaligrafiArtworkLayout.none &&
+            _artworkImage != null &&
+            _watercolorShader != null;
+
+        // Compute non-overlapping editorial typography & watercolor plate rects.
+        final Rect textStageRect;
+        final Rect artworkRect;
+        final stage = geometry.innerStageRect;
+
+        if (useSplitLayout) {
+          final bayPad = isWide ? 82.0 : 48.0;
+          final bayLeft = stage.left + bayPad;
+          final bayRight = stage.right - bayPad;
+          final plateH = (stage.height * artSpec.heightScale).clamp(
+            162.0,
+            224.0,
+          );
+          final plateW = plateH * artSpec.aspectScale;
+          // Anchor the artwork cleanly in the right bay without colliding with
+          // either the right papercut wing or the left editorial text block.
+          final plateCenterX = math.max(
+            stage.center.dx + (isWide ? 112.0 : 76.0),
+            bayRight - plateW * 0.46,
+          );
+          artworkRect = Rect.fromCenter(
+            center: Offset(
+              plateCenterX,
+              stage.center.dy + artSpec.verticalShift,
+            ),
+            width: plateW,
+            height: plateH,
+          );
+          final textRight = math.max(
+            bayLeft + 140.0,
+            artworkRect.left - (isWide ? 24.0 : 14.0),
+          );
+          final availableTextW = (textRight - bayLeft).clamp(140.0, 360.0);
+          textStageRect = Rect.fromLTRB(
+            textRight - availableTextW,
+            geometry.safeTextRect.top,
+            textRight,
+            geometry.safeTextRect.bottom,
+          );
+        } else {
+          textStageRect = geometry.safeTextRect;
+          final plateH = (stage.height * artSpec.heightScale).clamp(
+            162.0,
+            224.0,
+          );
+          final plateW = plateH * artSpec.aspectScale;
+          artworkRect = Rect.fromCenter(
+            center: Offset(
+              stage.center.dx,
+              stage.center.dy + artSpec.verticalShift,
+            ),
+            width: plateW,
+            height: plateH,
+          );
+        }
+
+        final inkColor = light.isDay
+            ? palette.inkColor
+            : Color.lerp(palette.inkColor, const Color(0xFF141824), 0.35)!;
+        final overlineColor = light.isDay
+            ? palette.overlineColor
+            : Color.lerp(palette.overlineColor, const Color(0xFF39435E), 0.45)!;
+
+        // When text sits directly over a centered watercolor watermark (e.g. on
+        // compact phone widths), add a gentle cotton-paper halo so dark serif
+        // typography stays crisp even over rich earthy roots or crimson fruit.
+        final List<Shadow>? textHalo = (!useSplitLayout && hasBackdropArt)
+            ? [
+                Shadow(
+                  color:
+                      (light.isDay
+                              ? palette.backplate
+                              : const Color(0xFF9EAAC2))
+                          .withValues(alpha: 0.92),
+                  blurRadius: 10.0,
+                ),
+                Shadow(
+                  color:
+                      (light.isDay
+                              ? palette.backplate
+                              : const Color(0xFF9EAAC2))
+                          .withValues(alpha: 0.72),
+                  blurRadius: 4.0,
+                ),
+              ]
+            : null;
+
+        return RepaintBoundary(
+          child: SizedBox(
+            width: width,
+            height: height,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                CustomPaint(
+                  size: size,
+                  painter: _PsaligrafiPainter(
+                    geometry: geometry,
+                    palette: palette,
+                    light: light,
+                    layerShaders: _layerShaders,
+                    watercolorShader: _watercolorShader,
+                    artworkImage:
+                        widget.artworkLayout == PsaligrafiArtworkLayout.none
+                        ? null
+                        : _artworkImage,
+                    artworkLayout: widget.artworkLayout,
+                    artworkRect: artworkRect,
+                    artworkSpec: artSpec,
+                    useSplitLayout: useSplitLayout,
+                  ),
+                ),
+                // Editorial typography inside the recessed cream paper stage.
+                Positioned.fromRect(
+                  rect: textStageRect,
+                  child: Align(
+                    alignment: useSplitLayout
+                        ? Alignment.centerLeft
+                        : Alignment.center,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: useSplitLayout
+                          ? Alignment.centerLeft
+                          : Alignment.center,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: textStageRect.width,
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: useSplitLayout
+                              ? CrossAxisAlignment.start
+                              : CrossAxisAlignment.center,
+                          children: [
+                            Text(
+                              copy.overline,
+                              textAlign: useSplitLayout
+                                  ? TextAlign.left
+                                  : TextAlign.center,
+                              maxLines: 1,
+                              style: GoogleFonts.cinzel(
+                                fontSize: isCompact ? 10.5 : 12.0,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: isCompact ? 3.8 : 4.8,
+                                color: overlineColor,
+                                shadows: textHalo,
+                              ),
+                            ),
+                            SizedBox(height: isCompact ? 4.0 : 5.0),
+                            Text(
+                              copy.title,
+                              textAlign: useSplitLayout
+                                  ? TextAlign.left
+                                  : TextAlign.center,
+                              maxLines: 2,
+                              style: GoogleFonts.cormorantGaramond(
+                                fontSize: isCompact
+                                    ? 32.0
+                                    : (isWide ? 42.0 : 36.0),
+                                fontWeight: FontWeight.w700,
+                                height: 0.98,
+                                letterSpacing: isCompact ? 2.4 : 3.2,
+                                color: inkColor,
+                                shadows: textHalo,
+                              ),
+                            ),
+                            if (widget.showSubtitle &&
+                                copy.subtitle.isNotEmpty) ...[
+                              SizedBox(height: isCompact ? 5.0 : 6.5),
+                              Text(
+                                copy.subtitle,
+                                textAlign: useSplitLayout
+                                    ? TextAlign.left
+                                    : TextAlign.center,
+                                maxLines: 2,
+                                style: GoogleFonts.cormorantGaramond(
+                                  fontSize: isCompact ? 13.5 : 15.0,
+                                  fontStyle: FontStyle.italic,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.22,
+                                  color: inkColor.withValues(alpha: 0.84),
+                                  shadows: textHalo,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Immutable cache key for the precomputed paper aperture and botanical paths.
+final class _PsaligrafiGeometryKey {
+  final int width;
+  final int height;
+  final PlantQuality quality;
+  final bool isGrayDay;
+
+  const _PsaligrafiGeometryKey({
+    required this.width,
+    required this.height,
+    required this.quality,
+    required this.isGrayDay,
+  });
+
+  @override
+  bool operator ==(Object other) {
+    return other is _PsaligrafiGeometryKey &&
+        other.width == width &&
+        other.height == height &&
+        other.quality == quality &&
+        other.isGrayDay == isGrayDay;
+  }
+
+  @override
+  int get hashCode => Object.hash(width, height, quality, isGrayDay);
+}
+
+/// Six-tone matte archival cotton-paper stack for an element.
+///
+/// Ordered from outermost sheet (`sheets[0]`) stepping progressively lighter
+/// into the recessed shadowbox, ending on the warm cream [backplate].
+final class _PsaligrafiPalette {
+  final List<Color> sheets; // length 5: index 0 outermost .. 4 innermost
+  final Color backplate;
+  final Color inkColor;
+  final Color overlineColor;
+  final Color shadowBase;
+  final double seedOffset;
+
+  const _PsaligrafiPalette({
+    required this.sheets,
+    required this.backplate,
+    required this.inkColor,
+    required this.overlineColor,
+    required this.shadowBase,
+    required this.seedOffset,
+  });
+
+  static const _PsaligrafiPalette _restPalette = _PsaligrafiPalette(
+    sheets: [
+      Color(0xFF343230),
+      Color(0xFF4D4A46),
+      Color(0xFF706B65),
+      Color(0xFF9C9790),
+      Color(0xFFCAC6BE),
+    ],
+    backplate: Color(0xFFEEEBE5),
+    inkColor: Color(0xFF262422),
+    overlineColor: Color(0xFF5D5953),
+    shadowBase: Color(0xFF171514),
+    seedOffset: 5.0,
+  );
+
+  factory _PsaligrafiPalette.forInfo(CalendarInfo info) {
+    if (info.isGrayDay) return _restPalette;
+
+    switch (info.quality) {
+      case PlantQuality.leaf:
+        return const _PsaligrafiPalette(
+          sheets: [
+            Color(0xFF363E34),
+            Color(0xFF4D5948),
+            Color(0xFF6F7E66),
+            Color(0xFF9EA991),
+            Color(0xFFCACFBD),
+          ],
+          backplate: Color(0xFFF0E9DA),
+          inkColor: Color(0xFF23261F),
+          overlineColor: Color(0xFF4F5D48),
+          shadowBase: Color(0xFF161A14),
+          seedOffset: 1.0,
+        );
+      case PlantQuality.root:
+        return const _PsaligrafiPalette(
+          sheets: [
+            Color(0xFF3E2D25),
+            Color(0xFF5E4235),
+            Color(0xFF87614E),
+            Color(0xFFB4907A),
+            Color(0xFFD8C3B1),
+          ],
+          backplate: Color(0xFFF3EAE0),
+          inkColor: Color(0xFF2B1F19),
+          overlineColor: Color(0xFF764D3A),
+          shadowBase: Color(0xFF1B120E),
+          seedOffset: 2.0,
+        );
+      case PlantQuality.flower:
+        return const _PsaligrafiPalette(
+          sheets: [
+            Color(0xFF3A3343),
+            Color(0xFF574C65),
+            Color(0xFF7C6F8E),
+            Color(0xFFA99EB9),
+            Color(0xFFD4CDDC),
+          ],
+          backplate: Color(0xFFF3EFEA),
+          inkColor: Color(0xFF26202D),
+          overlineColor: Color(0xFF635675),
+          shadowBase: Color(0xFF17131D),
+          seedOffset: 3.0,
+        );
+      case PlantQuality.fruit:
+        return const _PsaligrafiPalette(
+          sheets: [
+            Color(0xFF452F21),
+            Color(0xFF6B482B),
+            Color(0xFF986B3A),
+            Color(0xFFC59B60),
+            Color(0xFFE2CB9F),
+          ],
+          backplate: Color(0xFFF5EEE1),
+          inkColor: Color(0xFF2C2014),
+          overlineColor: Color(0xFF875B2A),
+          shadowBase: Color(0xFF1C130B),
+          seedOffset: 4.0,
+        );
+      case PlantQuality.none:
+        return _restPalette;
+    }
+  }
+}
+
+/// Editorial copy displayed on the recessed cream cotton backplate.
+final class _PsaligrafiCopy {
+  final String overline;
+  final String title;
+  final String subtitle;
+
+  const _PsaligrafiCopy({
+    required this.overline,
+    required this.title,
+    required this.subtitle,
+  });
+
+  factory _PsaligrafiCopy.fromInfo(CalendarInfo info) {
+    final String rhythmTag = info.isMoonAscending
+        ? 'Ascending moon'
+        : 'Descending moon';
+
+    if (info.isGrayDay) {
+      return _PsaligrafiCopy(
+        overline: 'COSMIC REST',
+        title: 'GRAY DAY',
+        subtitle: info.message.isNotEmpty
+            ? info.message
+            : 'Lunar node pause · Rest soil & tools',
+      );
+    }
+
+    if (info.message.startsWith('Special')) {
+      final heading = info.message.split(':').first.toUpperCase();
+      return _PsaligrafiCopy(
+        overline: 'SPECIAL ALIGNMENT',
+        title: heading,
+        subtitle: '$rhythmTag · Heightened cosmic impulse',
+      );
+    }
+
+    switch (info.quality) {
+      case PlantQuality.root:
+        return _PsaligrafiCopy(
+          overline: 'EARTH',
+          title: 'ROOT DAY',
+          subtitle: '$rhythmTag · Grounding impulse for roots & bulbs',
+        );
+      case PlantQuality.leaf:
+        return _PsaligrafiCopy(
+          overline: 'WATER',
+          title: 'LEAF DAY',
+          subtitle: '$rhythmTag · Moist vitality for greens & herbs',
+        );
+      case PlantQuality.flower:
+        return _PsaligrafiCopy(
+          overline: 'AIR',
+          title: 'FLOWER DAY',
+          subtitle: '$rhythmTag · Light impulse for blossoms & aromatics',
+        );
+      case PlantQuality.fruit:
+        return _PsaligrafiCopy(
+          overline: 'FIRE',
+          title: 'FRUIT DAY',
+          subtitle: '$rhythmTag · Warmth impulse for fruits & seeds',
+        );
+      case PlantQuality.none:
+        return _PsaligrafiCopy(
+          overline: 'QUIET',
+          title: 'REST DAY',
+          subtitle: '$rhythmTag · Gentle tending & observation',
+        );
+    }
+  }
+}
+
+/// Physical diurnal sunlight / nocturnal moonlight state for the shadowbox.
+final class _PsaligrafiLightState {
+  final bool isDay;
+  final double progress;
+  final double lx;
+  final double ly;
+  final double lz;
+  final double daylightFactor;
+  final Color lightColor;
+  final Color shadowTint;
+  final Color edgeHighlightColor;
+
+  const _PsaligrafiLightState({
+    required this.isDay,
+    required this.progress,
+    required this.lx,
+    required this.ly,
+    required this.lz,
+    required this.daylightFactor,
+    required this.lightColor,
+    required this.shadowTint,
+    required this.edgeHighlightColor,
+  });
+
+  factory _PsaligrafiLightState.compute(DateTime time, CalendarInfo info) {
+    final solar = DiurnalSolarLighting.compute(time, info);
+    final diurnal = info.diurnalRhythm;
+    final solarNoon =
+        diurnal?.solarNoon ?? DateTime(time.year, time.month, time.day, 12, 30);
+    final sunrise =
+        diurnal?.sunrise ??
+        solarNoon.subtract(const Duration(hours: 6, minutes: 15));
+    final sunset =
+        diurnal?.sunset ?? solarNoon.add(const Duration(hours: 7, minutes: 15));
+    final isDay = time.isAfter(sunrise) && time.isBefore(sunset);
+
+    if (isDay) {
+      final double progress;
+      if (!time.isAfter(solarNoon)) {
+        final span = math.max(1, solarNoon.difference(sunrise).inMinutes);
+        progress =
+            0.5 * (time.difference(sunrise).inMinutes / span).clamp(0.0, 1.0);
+      } else {
+        final span = math.max(1, sunset.difference(solarNoon).inMinutes);
+        progress =
+            0.5 +
+            0.5 * (time.difference(solarNoon).inMinutes / span).clamp(0.0, 1.0);
+      }
+
+      // theta: -0.45*pi at sunrise (left/East), 0 at noon (overhead), +0.45*pi at sunset (right/West).
+      final theta = (progress - 0.5) * (math.pi * 0.90);
+      final lx = (math.sin(theta) * 0.86).clamp(-0.86, 0.86);
+      final ly = -(0.36 + 0.54 * math.cos(theta)).clamp(0.36, 0.90);
+      final lz = (0.34 + 0.28 * math.cos(theta)).clamp(0.30, 0.66);
+
+      final Color lightColor;
+      final Color shadowTint;
+      final Color edgeHighlight;
+
+      if (progress < 0.34) {
+        final u = (progress / 0.34).clamp(0.0, 1.0);
+        lightColor = Color.lerp(
+          const Color(0xFFFFCA78),
+          const Color(0xFFFFEAB5),
+          u,
+        )!;
+        shadowTint = const Color(0xFF7B8796);
+        edgeHighlight = Color.lerp(
+          const Color(0xFFFFE5B8),
+          const Color(0xFFFFF5DE),
+          u,
+        )!;
+      } else if (progress <= 0.66) {
+        lightColor = const Color(0xFFFFF3D4);
+        shadowTint = const Color(0xFF838C88);
+        edgeHighlight = const Color(0xFFFFF8E8);
+      } else {
+        final u = ((progress - 0.66) / 0.34).clamp(0.0, 1.0);
+        lightColor = Color.lerp(
+          const Color(0xFFFFE4A3),
+          const Color(0xFFF6A55D),
+          u,
+        )!;
+        shadowTint = const Color(0xFF7C768F);
+        edgeHighlight = Color.lerp(
+          const Color(0xFFFFF2D4),
+          const Color(0xFFFFD5A0),
+          u,
+        )!;
+      }
+
+      return _PsaligrafiLightState(
+        isDay: true,
+        progress: progress,
+        lx: lx,
+        ly: ly,
+        lz: lz,
+        daylightFactor: solar.daylightFactor.clamp(0.45, 1.0),
+        lightColor: lightColor,
+        shadowTint: shadowTint,
+        edgeHighlightColor: edgeHighlight,
+      );
+    }
+
+    return const _PsaligrafiLightState(
+      isDay: false,
+      progress: 0.5,
+      lx: -0.44,
+      ly: -0.74,
+      lz: 0.58,
+      daylightFactor: 0.0,
+      lightColor: Color(0xFFB4C8EE),
+      shadowTint: Color(0xFF5D6B88),
+      edgeHighlightColor: Color(0xFFDCE7FA),
+    );
+  }
+}
+
+/// Geometry of a single hand-cut cotton cardstock layer.
+final class _PaperSheetLayer {
+  /// Outer rounded rectangle minus this layer's stepped inner aperture.
+  final Path framePath;
+
+  /// Botanical silhouettes cut integrally from this sheet, extending inward
+  /// from the aperture rim.
+  final Path botanicalPath;
+
+  /// The inner aperture rectangle of this layer.
+  final Rect apertureRect;
+
+  const _PaperSheetLayer({
+    required this.framePath,
+    required this.botanicalPath,
+    required this.apertureRect,
+  });
+}
+
+/// Precomputed adaptive multi-layer shadowbox geometry.
+final class _PsaligrafiGeometry {
+  final Size size;
+  final RRect outerRRect;
+  final Path outerPath;
+  final List<_PaperSheetLayer> sheets; // 0 outermost .. 4 innermost
+  final Rect innerStageRect;
+  final Rect safeTextRect;
+
+  const _PsaligrafiGeometry({
+    required this.size,
+    required this.outerRRect,
+    required this.outerPath,
+    required this.sheets,
+    required this.innerStageRect,
+    required this.safeTextRect,
+  });
+
+  factory _PsaligrafiGeometry.build({
+    required Size size,
+    required PlantQuality quality,
+    required bool isGrayDay,
+  }) {
+    final w = size.width;
+    final h = size.height;
+    final outerRadius = (math.min(w, h) * 0.11).clamp(18.0, 26.0);
+    final outerRRect = RRect.fromRectAndRadius(
+      Offset.zero & size,
+      Radius.circular(outerRadius),
+    );
+    final outerPath = Path()..addRRect(outerRRect);
+
+    // Responsive physical margin & step thickness: stays crisp and uniform
+    // across phone, tablet, and desktop widths without aspect distortion.
+    final wideT = ((w - 380.0) / 680.0).clamp(0.0, 1.0);
+    final baseMarginX = ui.lerpDouble(16.0, 26.0, wideT)!;
+    final baseMarginY = ui.lerpDouble(14.5, 16.5, wideT)!;
+    final stepX = ui.lerpDouble(8.5, 12.0, wideT)!;
+    final stepY = ui.lerpDouble(7.6, 8.6, wideT)!;
+
+    final apertureRects = <Rect>[];
+    final framePaths = <Path>[];
+
+    for (int k = 0; k < 5; k++) {
+      final insetX = baseMarginX + k * stepX;
+      final insetY = baseMarginY + k * stepY;
+      final rect = Rect.fromLTRB(
+        insetX,
+        insetY,
+        math.max(insetX + 40.0, w - insetX),
+        math.max(insetY + 40.0, h - insetY),
+      );
+      apertureRects.add(rect);
+
+      final maxRad = math.min(rect.width, rect.height) * 0.42;
+      final rad = (ui.lerpDouble(42.0, 50.0, wideT)! - k * 3.8).clamp(
+        16.0,
+        maxRad,
+      );
+      final aperturePath = Path()
+        ..addRRect(RRect.fromRectAndRadius(rect, Radius.circular(rad)));
+
+      final framePath = Path.combine(
+        PathOperation.difference,
+        outerPath,
+        aperturePath,
+      );
+      framePaths.add(framePath);
+    }
+
+    final innerStageRect = apertureRects.last;
+    // Guaranteed unobstructed typography band in the center of the cream stage.
+    final double textWidth = math.min(
+      innerStageRect.width * (w < 460.0 ? 0.70 : 0.56),
+      w < 460.0 ? 198.0 : 370.0,
+    );
+    final double textHeight = (innerStageRect.height * 0.78).clamp(76.0, 132.0);
+    final safeTextRect = Rect.fromCenter(
+      center: innerStageRect.center,
+      width: textWidth,
+      height: textHeight,
+    );
+
+    final botanicalPaths = _PsaligrafiBotanicalBuilder.buildLayers(
+      size: size,
+      apertures: apertureRects,
+      safeTextRect: safeTextRect,
+      quality: quality,
+      isGrayDay: isGrayDay,
+    );
+
+    final sheets = List<_PaperSheetLayer>.generate(
+      5,
+      (k) => _PaperSheetLayer(
+        framePath: framePaths[k],
+        botanicalPath: botanicalPaths[k],
+        apertureRect: apertureRects[k],
+      ),
+      growable: false,
+    );
+
+    return _PsaligrafiGeometry(
+      size: size,
+      outerRRect: outerRRect,
+      outerPath: outerPath,
+      sheets: sheets,
+      innerStageRect: innerStageRect,
+      safeTextRect: safeTextRect,
+    );
+  }
+}
+
+/// Renders the stacked cotton-paper layers, multi-depth directional cast
+/// shadows, sunlit cut-paper edges, and matte raking solar illumination.
+final class _PsaligrafiPainter extends CustomPainter {
+  final _PsaligrafiGeometry geometry;
+  final _PsaligrafiPalette palette;
+  final _PsaligrafiLightState light;
+  final List<ui.FragmentShader>? layerShaders;
+  final ui.FragmentShader? watercolorShader;
+  final ui.Image? artworkImage;
+  final PsaligrafiArtworkLayout artworkLayout;
+  final Rect artworkRect;
+  final _WatercolorPlateSpec artworkSpec;
+  final bool useSplitLayout;
+
+  const _PsaligrafiPainter({
+    required this.geometry,
+    required this.palette,
+    required this.light,
+    required this.layerShaders,
+    required this.watercolorShader,
+    required this.artworkImage,
+    required this.artworkLayout,
+    required this.artworkRect,
+    required this.artworkSpec,
+    required this.useSplitLayout,
+  });
+
+  Paint _createPaperPaint({
+    required int layerIndex,
+    required Color baseColor,
+    required double layerDepth,
+    required double seed,
+    required Size size,
+  }) {
+    final shaders = layerShaders;
+    if (shaders != null && layerIndex < shaders.length) {
+      final shader = shaders[layerIndex];
+      shader.setFloat(0, size.width);
+      shader.setFloat(1, size.height);
+      // uBaseColor
+      shader.setFloat(2, baseColor.r);
+      shader.setFloat(3, baseColor.g);
+      shader.setFloat(4, baseColor.b);
+      // uLightColor
+      shader.setFloat(5, light.lightColor.r);
+      shader.setFloat(6, light.lightColor.g);
+      shader.setFloat(7, light.lightColor.b);
+      // uShadowTint
+      shader.setFloat(8, light.shadowTint.r);
+      shader.setFloat(9, light.shadowTint.g);
+      shader.setFloat(10, light.shadowTint.b);
+      // uLightDir
+      shader.setFloat(11, light.lx);
+      shader.setFloat(12, light.ly);
+      shader.setFloat(13, light.lz);
+      // uDaylightFactor, uLayerDepth, uSeed
+      shader.setFloat(14, light.daylightFactor);
+      shader.setFloat(15, layerDepth);
+      shader.setFloat(16, seed);
+
+      return Paint()
+        ..shader = shader
+        ..isAntiAlias = true;
+    }
+
+    // Graceful non-shader fallback gradient.
+    final lit = Color.lerp(baseColor, light.lightColor, 0.22)!;
+    final shaded = Color.lerp(baseColor, palette.shadowBase, 0.16)!;
+    return Paint()
+      ..shader = ui.Gradient.linear(
+        Offset(size.width * (0.5 + light.lx * 0.5), 0),
+        Offset(size.width * (0.5 - light.lx * 0.5), size.height),
+        [lit, baseColor, shaded],
+        const [0.0, 0.55, 1.0],
+      )
+      ..isAntiAlias = true;
+  }
+
+  /// Casts the unified shadow of `caster` onto a deeper plane separated by [dz]
+  /// layers (`dz >= 1`). Uses a single `saveLayer` with `ImageFilter.blur` so
+  /// overlapping stems and frame borders never double-darken.
+  void _drawCastShadow(
+    Canvas canvas, {
+    required Rect bounds,
+    required _PaperSheetLayer caster,
+    required int dz,
+    required double alpha,
+    required double stepPx,
+    required bool botanicalsOnly,
+  }) {
+    if (alpha <= 0.005) return;
+
+    // Light enters from (lx, ly), so shadows fall opposite along (-lx, -ly).
+    // Low-angle morning/evening sun elongates horizontal shadows dramatically,
+    // while high solar noon tucks them cleanly downward.
+    final lowAngleStretch = 1.0 + (1.0 - light.ly.abs()).clamp(0.0, 0.7) * 1.18;
+    final dx = -light.lx * dz * stepPx * lowAngleStretch;
+    final dy = -light.ly * dz * (stepPx * 0.90);
+    final blur = (1.15 + dz * 0.84).clamp(1.1, 6.2);
+
+    final shadowPaint = Paint()
+      ..color = palette.shadowBase
+      ..isAntiAlias = true;
+
+    final layerPaint = Paint()
+      ..color = Color.fromRGBO(255, 255, 255, alpha.clamp(0.0, 1.0))
+      ..imageFilter = ui.ImageFilter.blur(
+        sigmaX: blur,
+        sigmaY: blur,
+        tileMode: TileMode.decal,
+      );
+
+    canvas.saveLayer(bounds, layerPaint);
+    canvas.translate(dx, dy);
+    if (!botanicalsOnly) {
+      canvas.drawPath(caster.framePath, shadowPaint);
+    }
+    canvas.drawPath(caster.botanicalPath, shadowPaint);
+    canvas.restore();
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = Offset.zero & size;
+
+    // Soft grounding drop shadow behind the whole cotton-paper shadowbox.
+    canvas.drawRRect(
+      geometry.outerRRect.shift(Offset(-light.lx * 4.0, 6.0)),
+      Paint()
+        ..color = Colors.black.withValues(alpha: 0.42)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12.0),
+    );
+
+    canvas.save();
+    canvas.clipRRect(geometry.outerRRect);
+
+    // 1. Paint the luminous warm cream cotton backplate (depth index 5).
+    final backplatePaint = _createPaperPaint(
+      layerIndex: 5,
+      baseColor: palette.backplate,
+      layerDepth: 1.0,
+      seed: palette.seedOffset + 5.7,
+      size: size,
+    );
+    canvas.drawRect(bounds, backplatePaint);
+
+    // 1b. Stain the original hand-painted botanical watercolor illustration
+    //     directly onto the cream cotton backplate so all 5 paper-cut layers
+    //     and their shifting solar shadows fall physically over the painting!
+    _drawWatercolorBackplateArt(canvas, size);
+
+    final double shadowStrength = light.isDay ? 1.0 : 0.72;
+    const double stepPx = 6.2;
+
+    // 2. Cast multi-depth shadows onto the backplate:
+    //    - Sheet 4 (immediate rim above backplate) casts a crisp cavity shadow.
+    //    - Foreground botanical sheets (0..3) cast real shifting feathered
+    //      botanical shadows onto the bright cream stage!
+    _drawCastShadow(
+      canvas,
+      bounds: bounds,
+      caster: geometry.sheets[4],
+      dz: 1,
+      alpha: 0.38 * shadowStrength,
+      stepPx: stepPx,
+      botanicalsOnly: false,
+    );
+    for (int casterIdx = 3; casterIdx >= 0; casterIdx--) {
+      final dz = 5 - casterIdx;
+      final alpha =
+          (0.26 - (dz - 2) * 0.025).clamp(0.15, 0.27) * shadowStrength;
+      _drawCastShadow(
+        canvas,
+        bounds: bounds,
+        caster: geometry.sheets[casterIdx],
+        dz: dz,
+        alpha: alpha,
+        stepPx: stepPx * 1.10,
+        botanicalsOnly: true,
+      );
+    }
+
+    // 3. Paint sheets from deepest (k = 4) up to outermost (k = 0).
+    for (int k = 4; k >= 0; k--) {
+      final sheet = geometry.sheets[k];
+      final baseColor = palette.sheets[k];
+
+      // 3a. Crisp 1px sunlit cut-paper thickness edge (shifted toward light):
+      //     Automatically highlights sun-facing leaf rims AND sun-facing inner
+      //     aperture walls while leaving leeward rims in shadow.
+      final edgeColor = Color.lerp(
+        baseColor,
+        light.edgeHighlightColor,
+        light.isDay ? 0.56 : 0.34,
+      )!;
+      final edgePaint = Paint()
+        ..color = edgeColor.withValues(alpha: light.isDay ? 0.82 : 0.52)
+        ..isAntiAlias = true;
+      canvas.save();
+      canvas.translate(light.lx * 1.15, light.ly * 1.15);
+      canvas.drawPath(sheet.framePath, edgePaint);
+      canvas.drawPath(sheet.botanicalPath, edgePaint);
+      canvas.restore();
+
+      // 3b. Fill unified cotton-paper sheet (frame + integral botanical cuts).
+      final paperPaint = _createPaperPaint(
+        layerIndex: k,
+        baseColor: baseColor,
+        layerDepth: k / 5.0,
+        seed: palette.seedOffset + k * 1.9,
+        size: size,
+      );
+      canvas.drawPath(sheet.framePath, paperPaint);
+      canvas.drawPath(sheet.botanicalPath, paperPaint);
+
+      // 3c. Cast shadows from higher sheets (caster < k) onto sheet k before
+      //     sheet k - 1 is painted over it.
+      if (k > 0) {
+        // Immediate sheet above (dz = 1): crisp physical step shadow.
+        _drawCastShadow(
+          canvas,
+          bounds: bounds,
+          caster: geometry.sheets[k - 1],
+          dz: 1,
+          alpha: 0.48 * shadowStrength,
+          stepPx: stepPx,
+          botanicalsOnly: false,
+        );
+        // Second sheet above (dz = 2): soft deeper botanical penumbra.
+        if (k - 2 >= 0) {
+          _drawCastShadow(
+            canvas,
+            bounds: bounds,
+            caster: geometry.sheets[k - 2],
+            dz: 2,
+            alpha: 0.20 * shadowStrength,
+            stepPx: stepPx,
+            botanicalsOnly: true,
+          );
+        }
+      }
+    }
+
+    // 4. Subtle outer cotton-cardstock border bevel catchlight along the sunward
+    //    rim of the whole card (ultra-matte paper edge, zero plastic gloss).
+    final sunCornerX = (0.5 + light.lx * 0.65).clamp(0.0, 1.0);
+    final rimPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..shader = ui.Gradient.linear(
+        Offset(size.width * sunCornerX, 0),
+        Offset(size.width * (1.0 - sunCornerX), size.height),
+        [
+          light.edgeHighlightColor.withValues(alpha: light.isDay ? 0.34 : 0.18),
+          Colors.transparent,
+          Colors.black.withValues(alpha: 0.22),
+        ],
+        const [0.0, 0.46, 1.0],
+      );
+    canvas.drawRRect(geometry.outerRRect.deflate(0.6), rimPaint);
+
+    canvas.restore();
+  }
+
+  /// Composites the original botanical watercolor painting onto the cream
+  /// cotton backplate underneath all paper-cut layers and cast shadows.
+  void _drawWatercolorBackplateArt(Canvas canvas, Size size) {
+    final shader = watercolorShader;
+    final image = artworkImage;
+    if (shader == null ||
+        image == null ||
+        artworkLayout == PsaligrafiArtworkLayout.none) {
+      return;
+    }
+
+    final plateRect = artworkRect;
+    final double opacity = useSplitLayout ? 0.94 : artworkSpec.watermarkOpacity;
+    final double textReserve = useSplitLayout ? 0.0 : 0.56;
+    const Offset reserveCenter = Offset(0.5, 0.5);
+    const Offset reserveRadii = Offset(0.48, 0.36);
+
+    shader.setFloat(0, plateRect.left);
+    shader.setFloat(1, plateRect.top);
+    shader.setFloat(2, plateRect.width);
+    shader.setFloat(3, plateRect.height);
+    // uPaperColor
+    shader.setFloat(4, palette.backplate.r);
+    shader.setFloat(5, palette.backplate.g);
+    shader.setFloat(6, palette.backplate.b);
+    // uLightColor
+    shader.setFloat(7, light.lightColor.r);
+    shader.setFloat(8, light.lightColor.g);
+    shader.setFloat(9, light.lightColor.b);
+    // uDaylightFactor, uOpacity, uTextReserve
+    shader.setFloat(10, light.daylightFactor);
+    shader.setFloat(11, opacity);
+    shader.setFloat(12, textReserve);
+    // uReserveCenter, uReserveRadii, uPigmentBoost
+    shader.setFloat(13, reserveCenter.dx);
+    shader.setFloat(14, reserveCenter.dy);
+    shader.setFloat(15, reserveRadii.dx);
+    shader.setFloat(16, reserveRadii.dy);
+    shader.setFloat(17, artworkSpec.pigmentBoost);
+    shader.setImageSampler(0, image);
+
+    canvas.drawRect(
+      plateRect,
+      Paint()
+        ..shader = shader
+        ..isAntiAlias = true,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _PsaligrafiPainter oldDelegate) {
+    return oldDelegate.geometry != geometry ||
+        oldDelegate.palette != palette ||
+        oldDelegate.light.lx != light.lx ||
+        oldDelegate.light.ly != light.ly ||
+        oldDelegate.light.daylightFactor != light.daylightFactor ||
+        oldDelegate.layerShaders != layerShaders ||
+        oldDelegate.watercolorShader != watercolorShader ||
+        oldDelegate.artworkImage != artworkImage ||
+        oldDelegate.artworkLayout != artworkLayout ||
+        oldDelegate.artworkRect != artworkRect ||
+        oldDelegate.useSplitLayout != useSplitLayout;
+  }
+}
+
+/// High-craft procedural Danish *Psaligrafi* botanical cutout path generator.
+///
+/// Anchors every botanical cluster to physical margins and corners in uniform
+/// pixel coordinates (never stretching leaves when viewport width grows) and
+/// progressively adds side-wing foliage and mid-span overhanging vines/sprigs
+/// on tablet and desktop screens while respecting [safeTextRect].
+abstract final class _PsaligrafiBotanicalBuilder {
+  static List<Path> buildLayers({
+    required Size size,
+    required List<Rect> apertures,
+    required Rect safeTextRect,
+    required PlantQuality quality,
+    required bool isGrayDay,
+  }) {
+    final layers = List<Path>.generate(
+      5,
+      (_) => Path()..fillType = PathFillType.nonZero,
+      growable: false,
+    );
+
+    if (isGrayDay) {
+      _buildRestLayers(layers, size, apertures, safeTextRect);
+      return layers;
+    }
+
+    switch (quality) {
+      case PlantQuality.leaf:
+        _buildLeafLayers(layers, size, apertures, safeTextRect);
+      case PlantQuality.root:
+        _buildRootLayers(layers, size, apertures, safeTextRect);
+      case PlantQuality.flower:
+        _buildFlowerLayers(layers, size, apertures, safeTextRect);
+      case PlantQuality.fruit:
+        _buildFruitLayers(layers, size, apertures, safeTextRect);
+      case PlantQuality.none:
+        _buildRestLayers(layers, size, apertures, safeTextRect);
+    }
+
+    return layers;
+  }
+
+  // ===========================================================================
+  // ELEMENT 1: LEAF / WATER — Feathery Fern Fronds, Trailing Vines & Herb Sprigs
+  // ===========================================================================
+  static void _buildLeafLayers(
+    List<Path> layers,
+    Size size,
+    List<Rect> ap,
+    Rect safe,
+  ) {
+    final w = size.width;
+    final h = size.height;
+    final leftWing = safe.left;
+    final rightWing = w - safe.right;
+    final wingReach = math.min(leftWing, rightWing);
+    final isMedium = w >= 540.0;
+    final isWide = w >= 820.0;
+
+    // --- LAYER 0 (Outermost darkest sage): Lush corner-hugging fern canopy & sweeping top vine ---
+    final a0 = ap[0];
+    // Dramatic top-left arching fern frond hugging the rounded corner & casting feathery morning shadows!
+    _addFernFrond(
+      layers[0],
+      origin: Offset(a0.left - 8, a0.top + h * 0.48),
+      ctrl1: Offset(a0.left + 8, a0.top + h * 0.14),
+      ctrl2: Offset(a0.left + math.min(wingReach * 0.54, 72.0), a0.top - 4),
+      tip: Offset(a0.left + math.min(wingReach * 0.94, 146.0), a0.top + 30),
+      maxPinnaLen: isMedium ? 26.0 : 21.0,
+      pairs: 16,
+      stemWidth: 2.9,
+    );
+    // Right-side ascending fern frond curving gracefully around the right wing (casts West shadows!)
+    _addFernFrond(
+      layers[0],
+      origin: Offset(a0.right + 8, a0.bottom - h * 0.08),
+      ctrl1: Offset(a0.right - 8, a0.bottom - h * 0.42),
+      ctrl2: Offset(
+        a0.right - math.min(wingReach * 0.42, 62.0),
+        a0.top + h * 0.24,
+      ),
+      tip: Offset(a0.right - math.min(wingReach * 0.86, 136.0), a0.top + 28),
+      maxPinnaLen: isMedium ? 25.0 : 19.5,
+      pairs: 16,
+      stemWidth: 2.7,
+    );
+    // Sweeping bottom-left fern frond hugging the lower contour
+    _addFernFrond(
+      layers[0],
+      origin: Offset(a0.left + 2, a0.bottom + 6),
+      ctrl1: Offset(a0.left + 44, a0.bottom + 2),
+      ctrl2: Offset(
+        a0.left + math.min(wingReach * 0.78, 134.0),
+        a0.bottom - 10,
+      ),
+      tip: Offset(a0.left + math.min(wingReach * 1.12, 198.0), a0.bottom - 34),
+      maxPinnaLen: isMedium ? 19.5 : 16.5,
+      pairs: 15,
+      stemWidth: 2.4,
+    );
+    // Graceful upper trailing vine arching from left across the top rim with lush leaves
+    _addTrailingVine(
+      layers[0],
+      p0: Offset(a0.left + 20, a0.top + h * 0.26),
+      p1: Offset(a0.left + w * 0.16, a0.top - 4),
+      p2: Offset(a0.left + w * 0.34, a0.top + 26),
+      p3: Offset(a0.left + w * 0.47, a0.top + 2),
+      leafCount: isWide ? 8 : (isMedium ? 6 : 4),
+      leafSize: 17.5,
+      stemWidth: 2.2,
+    );
+
+    // Wide desktop panoramic wing foliage: curved lower-right & upper-left fern plumes
+    // that hug the horizontal frame shelves rather than cutting straight across the center.
+    if (isWide) {
+      _addFernFrond(
+        layers[0],
+        origin: Offset(a0.left - 6, a0.bottom - 16),
+        ctrl1: Offset(a0.left + 46, a0.bottom - 48),
+        ctrl2: Offset(a0.left + 110, a0.bottom - 52),
+        tip: Offset(math.min(safe.left - 28, a0.left + 186), a0.bottom - 88),
+        maxPinnaLen: 21.0,
+        pairs: 14,
+        stemWidth: 2.4,
+      );
+      _addFernFrond(
+        layers[0],
+        origin: Offset(a0.right - 22, a0.top - 8),
+        ctrl1: Offset(a0.right - 76, a0.top + 8),
+        ctrl2: Offset(a0.right - 140, a0.top + 26),
+        tip: Offset(math.max(safe.right + 28, a0.right - 216), a0.top + 64),
+        maxPinnaLen: 21.5,
+        pairs: 15,
+        stemWidth: 2.4,
+      );
+      // Bottom-right lush sweeping fern along lower margin
+      _addFernFrond(
+        layers[0],
+        origin: Offset(a0.right - 8, a0.bottom + 8),
+        ctrl1: Offset(a0.right - 66, a0.bottom - 4),
+        ctrl2: Offset(a0.right - 134, a0.bottom - 8),
+        tip: Offset(math.max(safe.right + 32, a0.right - 208), a0.bottom - 34),
+        maxPinnaLen: 18.0,
+        pairs: 14,
+        stemWidth: 2.2,
+      );
+    }
+
+    // --- LAYER 1 (Moss-olive): Secondary leafy branches & lush upper/lower garlands ---
+    final a1 = ap[1];
+    _addTrailingVine(
+      layers[1],
+      p0: Offset(a1.right + 6, a1.top + 18),
+      p1: Offset(a1.right - math.min(wingReach * 0.55, 92.0), a1.top + 6),
+      p2: Offset(a1.right - math.min(wingReach * 0.90, 162.0), a1.top + 34),
+      p3: Offset(a1.right - math.min(wingReach * 1.18, 224.0), a1.top + 8),
+      leafCount: isWide ? 8 : 6,
+      leafSize: 18.0,
+      stemWidth: 2.2,
+    );
+    _addTrailingVine(
+      layers[1],
+      p0: Offset(a1.left - 4, a1.bottom - 18),
+      p1: Offset(a1.left + 22, a1.bottom - 72),
+      p2: Offset(a1.left + 18, a1.top + 68),
+      p3: Offset(a1.left + 52, a1.top + 32),
+      leafCount: 7,
+      leafSize: 16.5,
+      stemWidth: 2.1,
+      withTendrils: false,
+    );
+    if (isMedium) {
+      // Mid-span bottom garland emerging naturally as screen widens
+      _addTrailingVine(
+        layers[1],
+        p0: Offset(a1.right - 24, a1.bottom + 6),
+        p1: Offset(w * 0.72, a1.bottom - 18),
+        p2: Offset(w * 0.57, a1.bottom + 2),
+        p3: Offset(w * 0.42, a1.bottom - 12),
+        leafCount: isWide ? 8 : 6,
+        leafSize: 16.0,
+        stemWidth: 2.0,
+      );
+    }
+
+    // --- LAYER 2 (Warm dusty sage): Mid-depth leafy arches ---
+    final a2 = ap[2];
+    _addLeafSprig(
+      layers[2],
+      origin: Offset(a2.right + 4, a2.top + h * 0.18),
+      tip: Offset(
+        a2.right - math.min(wingReach * (isMedium ? 0.56 : 0.42), 92.0),
+        a2.top + h * 0.40,
+      ),
+      bend: -18,
+      leafPairs: isMedium ? 6 : 5,
+      leafSize: isMedium ? 15.5 : 13.0,
+    );
+    _addLeafSprig(
+      layers[2],
+      origin: Offset(a2.left - 4, a2.bottom - h * 0.18),
+      tip: Offset(
+        a2.left + math.min(wingReach * (isMedium ? 0.58 : 0.42), 94.0),
+        a2.bottom - h * 0.44,
+      ),
+      bend: 16,
+      leafPairs: isMedium ? 6 : 5,
+      leafSize: isMedium ? 15.0 : 12.5,
+    );
+    if (isMedium) {
+      // Delicate upper-center hanging vine bridging the widened top ledge
+      _addTrailingVine(
+        layers[2],
+        p0: Offset(w * 0.34, a2.top - 5),
+        p1: Offset(w * 0.45, a2.top + 18),
+        p2: Offset(w * 0.56, a2.top + 16),
+        p3: Offset(w * 0.68, a2.top - 5),
+        leafCount: isWide ? 7 : 5,
+        leafSize: 13.5,
+        stemWidth: 1.7,
+      );
+    }
+
+    // --- LAYER 3 (Pale lichen celadon): Delicate inner sprigs peeking into the light ---
+    final a3 = ap[3];
+    _addLeafSprig(
+      layers[3],
+      origin: Offset(a3.left + 8, a3.top - 3),
+      tip: Offset(a3.left + math.min(wingReach * 0.48, 66.0), a3.top + 34),
+      bend: 14,
+      leafPairs: 5,
+      leafSize: 12.0,
+    );
+    _addLeafSprig(
+      layers[3],
+      origin: Offset(a3.right - 8, a3.top - 3),
+      tip: Offset(a3.right - math.min(wingReach * 0.48, 66.0), a3.top + 36),
+      bend: -14,
+      leafPairs: 5,
+      leafSize: 12.0,
+    );
+    _addLeafSprig(
+      layers[3],
+      origin: Offset(a3.left - 3, a3.bottom - 18),
+      tip: Offset(
+        a3.left + (isMedium ? 38 : 26),
+        a3.bottom - (isMedium ? 66 : 52),
+      ),
+      bend: -12,
+      leafPairs: isMedium ? 5 : 4,
+      leafSize: isMedium ? 11.5 : 9.5,
+    );
+    _addLeafSprig(
+      layers[3],
+      origin: Offset(a3.right + 3, a3.bottom - 14),
+      tip: Offset(
+        a3.right - (isMedium ? 40 : 26),
+        a3.bottom - (isMedium ? 62 : 48),
+      ),
+      bend: 12,
+      leafPairs: isMedium ? 5 : 4,
+      leafSize: isMedium ? 11.5 : 9.5,
+    );
+
+    // --- LAYER 4 (Innermost sage-parchment): Tiny delicate corner sprigs framing the cream stage ---
+    final a4 = ap[4];
+    _addLeafSprig(
+      layers[4],
+      origin: Offset(a4.left + 22, a4.bottom + 3),
+      tip: Offset(a4.left + 60, a4.bottom - 22),
+      bend: -9,
+      leafPairs: 4,
+      leafSize: 9.5,
+    );
+    _addLeafSprig(
+      layers[4],
+      origin: Offset(a4.right - 22, a4.bottom + 3),
+      tip: Offset(a4.right - 62, a4.bottom - 20),
+      bend: 9,
+      leafPairs: 4,
+      leafSize: 9.5,
+    );
+    if (isWide) {
+      _addLeafSprig(
+        layers[4],
+        origin: Offset(safe.left - 62, a4.top - 3),
+        tip: Offset(safe.left - 24, a4.top + 24),
+        bend: 9,
+        leafPairs: 4,
+        leafSize: 9.5,
+      );
+      _addLeafSprig(
+        layers[4],
+        origin: Offset(safe.right + 62, a4.top - 3),
+        tip: Offset(safe.right + 24, a4.top + 24),
+        bend: -9,
+        leafPairs: 4,
+        leafSize: 9.5,
+      );
+    }
+  }
+
+  // ===========================================================================
+  // ELEMENT 2: ROOT / EARTH — Interwoven Perennial Root Webs & Feathery Tops
+  // ===========================================================================
+  static void _buildRootLayers(
+    List<Path> layers,
+    Size size,
+    List<Rect> ap,
+    Rect safe,
+  ) {
+    final w = size.width;
+    final h = size.height;
+    final wingReach = math.min(safe.left, w - safe.right);
+    final isMedium = w >= 540.0;
+    final isWide = w >= 820.0;
+
+    // --- LAYER 0 (Deep roasted umber): Sweeping sinuous gnarled root canopies anchored into all corners ---
+    final a0 = ap[0];
+    // Left sweeping subterranean root arch curving gracefully down from top-left into the lower wing
+    _addSinuousRootArch(
+      layers[0],
+      origin: Offset(a0.left - 8, a0.top + h * 0.36),
+      ctrl1: Offset(a0.left + 26, a0.top + h * 0.46),
+      ctrl2: Offset(a0.left + math.min(wingReach * 0.48, 66.0), a0.bottom - 18),
+      tip: Offset(a0.left + math.min(wingReach * 1.04, 168.0), a0.bottom - 26),
+      baseWidth: 7.2,
+      tendrilScale: isMedium ? 1.05 : 0.85,
+      mirror: false,
+    );
+    // Lush feathery carrot-top / parsley rosette arching across the upper-left corner
+    _addFernFrond(
+      layers[0],
+      origin: Offset(a0.left - 6, a0.top + h * 0.32),
+      ctrl1: Offset(a0.left + 20, a0.top + 4),
+      ctrl2: Offset(a0.left + math.min(wingReach * 0.72, 108.0), a0.top - 4),
+      tip: Offset(a0.left + math.min(wingReach * 1.08, 174.0), a0.top + 30),
+      maxPinnaLen: isMedium ? 22.0 : 17.5,
+      pairs: 15,
+      stemWidth: 2.6,
+      sweep: 0.48,
+    );
+
+    // Right sweeping subterranean root arch curving organically around the right wing
+    _addSinuousRootArch(
+      layers[0],
+      origin: Offset(a0.right + 8, a0.top + h * 0.38),
+      ctrl1: Offset(a0.right - 24, a0.top + h * 0.50),
+      ctrl2: Offset(
+        a0.right - math.min(wingReach * 0.46, 64.0),
+        a0.bottom - 16,
+      ),
+      tip: Offset(a0.right - math.min(wingReach * 1.02, 164.0), a0.bottom - 28),
+      baseWidth: 7.0,
+      tendrilScale: isMedium ? 1.05 : 0.85,
+      mirror: true,
+    );
+    // Feathery rosette foliage crowning the upper-right corner
+    _addFernFrond(
+      layers[0],
+      origin: Offset(a0.right + 6, a0.top + h * 0.34),
+      ctrl1: Offset(a0.right - 22, a0.top + 6),
+      ctrl2: Offset(a0.right - math.min(wingReach * 0.70, 104.0), a0.top - 2),
+      tip: Offset(a0.right - math.min(wingReach * 1.05, 170.0), a0.top + 28),
+      maxPinnaLen: isMedium ? 21.0 : 17.0,
+      pairs: 15,
+      stemWidth: 2.5,
+      sweep: 0.48,
+    );
+
+    if (isWide) {
+      // Wide wing gnarled secondary root arches & leafy umbellifer plumes along side wings
+      _addSinuousRootArch(
+        layers[0],
+        origin: Offset(a0.left + 88, a0.bottom + 8),
+        ctrl1: Offset(a0.left + 132, a0.bottom - 18),
+        ctrl2: Offset(a0.left + 172, a0.bottom - 38),
+        tip: Offset(math.min(safe.left - 24, a0.left + 236), a0.bottom - 58),
+        baseWidth: 5.4,
+        tendrilScale: 0.86,
+        mirror: false,
+      );
+      _addSinuousRootArch(
+        layers[0],
+        origin: Offset(a0.right - 88, a0.bottom + 8),
+        ctrl1: Offset(a0.right - 132, a0.bottom - 18),
+        ctrl2: Offset(a0.right - 172, a0.bottom - 36),
+        tip: Offset(math.max(safe.right + 24, a0.right - 236), a0.bottom - 56),
+        baseWidth: 5.4,
+        tendrilScale: 0.86,
+        mirror: true,
+      );
+    }
+
+    // --- LAYER 1 (Terracotta earth): Creeping rhizome webs & curved subterranean filaments ---
+    final a1 = ap[1];
+    _addSinuousRootArch(
+      layers[1],
+      origin: Offset(a1.left + 28, a1.bottom + 6),
+      ctrl1: Offset(a1.left + w * 0.14, a1.bottom - 20),
+      ctrl2: Offset(a1.left + w * 0.28, a1.bottom + 4),
+      tip: Offset(a1.left + w * 0.43, a1.bottom - 12),
+      baseWidth: 4.8,
+      tendrilScale: 0.72,
+      mirror: false,
+    );
+    _addSinuousRootArch(
+      layers[1],
+      origin: Offset(a1.right - 28, a1.bottom + 6),
+      ctrl1: Offset(a1.right - w * 0.14, a1.bottom - 18),
+      ctrl2: Offset(a1.right - w * 0.28, a1.bottom + 4),
+      tip: Offset(a1.right - w * 0.43, a1.bottom - 12),
+      baseWidth: 4.8,
+      tendrilScale: 0.72,
+      mirror: true,
+    );
+    // Arching earthy foliage sprigs framing left & right wings
+    _addLeafSprig(
+      layers[1],
+      origin: Offset(a1.left - 4, a1.top + h * 0.56),
+      tip: Offset(
+        a1.left + math.min(wingReach * 0.56, 84.0),
+        a1.top + h * 0.30,
+      ),
+      bend: -16,
+      leafPairs: 5,
+      leafSize: 15.0,
+    );
+    _addLeafSprig(
+      layers[1],
+      origin: Offset(a1.right + 4, a1.top + h * 0.56),
+      tip: Offset(
+        a1.right - math.min(wingReach * 0.56, 84.0),
+        a1.top + h * 0.30,
+      ),
+      bend: 16,
+      leafPairs: 5,
+      leafSize: 15.0,
+    );
+
+    // --- LAYER 2 (Warm sienna clay): Fine meandering root webs along top & side margins ---
+    final a2 = ap[2];
+    if (isMedium) {
+      _addTrailingVine(
+        layers[2],
+        p0: Offset(w * 0.28, a2.top - 5),
+        p1: Offset(w * 0.42, a2.top + 16),
+        p2: Offset(w * 0.58, a2.top + 14),
+        p3: Offset(w * 0.72, a2.top - 5),
+        leafCount: isWide ? 7 : 5,
+        leafSize: 13.0,
+        stemWidth: 1.8,
+      );
+    }
+    _addRootHairTuft(
+      layers[2],
+      Offset(a2.left - 4, a2.bottom - h * 0.24),
+      -0.42,
+      math.min(wingReach * 0.48, 68.0),
+    );
+    _addRootHairTuft(
+      layers[2],
+      Offset(a2.right + 4, a2.bottom - h * 0.24),
+      math.pi + 0.42,
+      math.min(wingReach * 0.48, 68.0),
+    );
+
+    // --- LAYER 3 & 4 (Ochre-terracotta & sandy parchment): Delicate root hairs & fine sprouts ---
+    final a3 = ap[3];
+    _addRootHairTuft(
+      layers[3],
+      Offset(a3.left + 12, a3.bottom + 3),
+      -math.pi * 0.30,
+      40.0,
+    );
+    _addRootHairTuft(
+      layers[3],
+      Offset(a3.right - 12, a3.bottom + 3),
+      -math.pi * 0.70,
+      40.0,
+    );
+    _addLeafSprig(
+      layers[3],
+      origin: Offset(a3.left + 10, a3.top - 3),
+      tip: Offset(a3.left + math.min(wingReach * 0.46, 62.0), a3.top + 30),
+      bend: 10,
+      leafPairs: 4,
+      leafSize: 11.0,
+    );
+    _addLeafSprig(
+      layers[3],
+      origin: Offset(a3.right - 10, a3.top - 3),
+      tip: Offset(a3.right - math.min(wingReach * 0.46, 62.0), a3.top + 30),
+      bend: -10,
+      leafPairs: 4,
+      leafSize: 11.0,
+    );
+
+    final a4 = ap[4];
+    _addRootHairTuft(
+      layers[4],
+      Offset(a4.left + 28, a4.bottom + 2),
+      -math.pi * 0.34,
+      28.0,
+    );
+    _addRootHairTuft(
+      layers[4],
+      Offset(a4.right - 28, a4.bottom + 2),
+      -math.pi * 0.66,
+      28.0,
+    );
+  }
+
+  // ===========================================================================
+  // ELEMENT 3: FLOWER / AIR — Wild Meadow Blossoms, Leafy Stalks & Calyx Buds
+  // ===========================================================================
+  static void _buildFlowerLayers(
+    List<Path> layers,
+    Size size,
+    List<Rect> ap,
+    Rect safe,
+  ) {
+    final w = size.width;
+    final h = size.height;
+    final wingReach = math.min(safe.left, w - safe.right);
+    final isMedium = w >= 540.0;
+    final isWide = w >= 820.0;
+
+    // --- LAYER 0 (Twilight heather-slate): Lush meadow blossom bouquets on leafy stalks ---
+    final a0 = ap[0];
+    final leftBlossom = Offset(
+      a0.left + math.min(wingReach * 0.54, 72.0),
+      a0.top + h * 0.28,
+    );
+    _addLeafyFlowerStalk(
+      layers[0],
+      origin: Offset(a0.left - 4, a0.bottom + 4),
+      ctrl1: Offset(a0.left + 10, a0.bottom - h * 0.34),
+      ctrl2: Offset(leftBlossom.dx - 16, leftBlossom.dy + 34),
+      tip: leftBlossom,
+      stemWidth: 3.1,
+      leafSize: 18.0,
+    );
+    _addMeadowBlossom(
+      layers[0],
+      center: leftBlossom,
+      radius: isMedium ? 31.0 : 25.0,
+      petals: 8,
+      rotation: -0.22,
+    );
+
+    // Companion curving bud arcing gracefully out from the left corner
+    final leftBud = Offset(
+      a0.left + math.min(wingReach * 0.94, 134.0),
+      a0.top + 24,
+    );
+    _addLeafyFlowerStalk(
+      layers[0],
+      origin: Offset(a0.left + 8, a0.top + h * 0.54),
+      ctrl1: Offset(a0.left + 32, a0.top + h * 0.22),
+      ctrl2: Offset(leftBud.dx - 28, leftBud.dy - 8),
+      tip: leftBud,
+      stemWidth: 2.3,
+      leafSize: 14.0,
+    );
+    _addFlowerBud(layers[0], leftBud, angle: 0.40, size: 17.0);
+
+    // Right hero blossom rising from bottom-right with slender stem leaves
+    final rightBlossom = Offset(
+      a0.right - math.min(wingReach * 0.52, 70.0),
+      a0.bottom - h * 0.30,
+    );
+    _addLeafyFlowerStalk(
+      layers[0],
+      origin: Offset(a0.right + 4, a0.bottom + 6),
+      ctrl1: Offset(a0.right - 8, a0.bottom - h * 0.14),
+      ctrl2: Offset(rightBlossom.dx + 18, rightBlossom.dy + 22),
+      tip: rightBlossom,
+      stemWidth: 3.1,
+      leafSize: 18.0,
+    );
+    _addMeadowBlossom(
+      layers[0],
+      center: rightBlossom,
+      radius: isMedium ? 30.0 : 24.0,
+      petals: 7,
+      rotation: 0.35,
+    );
+
+    // Slender meadow grass blades fanning softly from bottom corners
+    _addMeadowGrassCluster(
+      layers[0],
+      origin: Offset(a0.left + 6, a0.bottom + 6),
+      reachX: math.min(wingReach * 0.92, 130.0),
+      reachY: h * 0.50,
+      direction: 1.0,
+    );
+    _addMeadowGrassCluster(
+      layers[0],
+      origin: Offset(a0.right - 6, a0.bottom + 6),
+      reachX: math.min(wingReach * 0.92, 130.0),
+      reachY: h * 0.48,
+      direction: -1.0,
+    );
+
+    if (isWide) {
+      // Wide wing botanical blossoms nested harmoniously into left & right meadow wings
+      final wingLeftFlower = Offset(
+        math.min(safe.left - 56, a0.left + 178),
+        a0.bottom - 52,
+      );
+      _addLeafyFlowerStalk(
+        layers[0],
+        origin: Offset(a0.left + 106, a0.bottom + 8),
+        ctrl1: Offset(a0.left + 124, a0.bottom - 20),
+        ctrl2: Offset(wingLeftFlower.dx - 18, wingLeftFlower.dy + 20),
+        tip: wingLeftFlower,
+        stemWidth: 2.6,
+        leafSize: 16.0,
+      );
+      _addMeadowBlossom(
+        layers[0],
+        center: wingLeftFlower,
+        radius: 24.0,
+        petals: 7,
+        rotation: 0.18,
+      );
+
+      final wingRightFlower = Offset(
+        math.max(safe.right + 56, a0.right - 178),
+        a0.top + 52,
+      );
+      _addLeafyFlowerStalk(
+        layers[0],
+        origin: Offset(a0.right - 104, a0.top - 8),
+        ctrl1: Offset(a0.right - 128, a0.top + 20),
+        ctrl2: Offset(wingRightFlower.dx + 16, wingRightFlower.dy - 16),
+        tip: wingRightFlower,
+        stemWidth: 2.6,
+        leafSize: 16.0,
+      );
+      _addMeadowBlossom(
+        layers[0],
+        center: wingRightFlower,
+        radius: 24.0,
+        petals: 8,
+        rotation: -0.30,
+      );
+    }
+
+    // --- LAYER 1 (Muted botanical plum): Upper-right & lower-left companion blossoms ---
+    final a1 = ap[1];
+    final topRightFlower = Offset(
+      a1.right - math.min(wingReach * 0.62, 82.0),
+      a1.top + 32,
+    );
+    _addLeafyFlowerStalk(
+      layers[1],
+      origin: Offset(a1.right + 6, a1.top + 48),
+      ctrl1: Offset(a1.right - 18, a1.top + 22),
+      ctrl2: Offset(topRightFlower.dx + 22, topRightFlower.dy - 4),
+      tip: topRightFlower,
+      stemWidth: 2.5,
+      leafSize: 15.0,
+    );
+    _addMeadowBlossom(
+      layers[1],
+      center: topRightFlower,
+      radius: 23.0,
+      petals: 7,
+      rotation: 0.15,
+    );
+
+    final lowLeftFlower = Offset(
+      a1.left + math.min(wingReach * 0.72, 98.0),
+      a1.bottom - 28,
+    );
+    _addLeafyFlowerStalk(
+      layers[1],
+      origin: Offset(a1.left + 16, a1.bottom + 6),
+      ctrl1: Offset(a1.left + 44, a1.bottom - 6),
+      ctrl2: Offset(lowLeftFlower.dx - 18, lowLeftFlower.dy + 12),
+      tip: lowLeftFlower,
+      stemWidth: 2.4,
+      leafSize: 14.5,
+    );
+    _addMeadowBlossom(
+      layers[1],
+      center: lowLeftFlower,
+      radius: 20.0,
+      petals: 6,
+      rotation: -0.4,
+    );
+
+    if (isMedium) {
+      // Mid-span arching upper & lower flower-bud garlands across widened shelves
+      _addFlowerGarland(
+        layers[1],
+        start: Offset(w * 0.24, a1.top - 4),
+        end: Offset(w * 0.45, a1.top + 8),
+        sag: 16.0,
+        budCount: isWide ? 4 : 3,
+      );
+      _addFlowerGarland(
+        layers[1],
+        start: Offset(w * 0.55, a1.bottom + 4),
+        end: Offset(w * 0.78, a1.bottom - 6),
+        sag: -16.0,
+        budCount: isWide ? 4 : 3,
+      );
+    }
+
+    // --- LAYER 2 (Dusty lavender): Airy mid-depth blossoms & leafy sprigs ---
+    final a2 = ap[2];
+    final midLeftBud = Offset(
+      a2.left + math.min(wingReach * 0.48, 64.0),
+      a2.center.dy,
+    );
+    _addLeafyFlowerStalk(
+      layers[2],
+      origin: Offset(a2.left - 4, a2.bottom - 24),
+      ctrl1: Offset(a2.left + 16, a2.center.dy + 28),
+      ctrl2: Offset(midLeftBud.dx - 10, midLeftBud.dy + 14),
+      tip: midLeftBud,
+      stemWidth: 2.0,
+      leafSize: 12.0,
+    );
+    _addFlowerBud(layers[2], midLeftBud, angle: -0.78, size: 15.0);
+
+    final midRightBud = Offset(
+      a2.right - math.min(wingReach * 0.48, 64.0),
+      a2.center.dy - 8,
+    );
+    _addLeafyFlowerStalk(
+      layers[2],
+      origin: Offset(a2.right + 4, a2.top + 28),
+      ctrl1: Offset(a2.right - 14, a2.center.dy - 26),
+      ctrl2: Offset(midRightBud.dx + 12, midRightBud.dy - 10),
+      tip: midRightBud,
+      stemWidth: 2.0,
+      leafSize: 12.0,
+    );
+    _addFlowerBud(layers[2], midRightBud, angle: math.pi + 0.65, size: 15.0);
+
+    // --- LAYER 3 & 4 (Soft wisteria & lilac-vellum): Tiny inner chamomile florets ---
+    final a3 = ap[3];
+    _addTinyFloretStem(
+      layers[3],
+      Offset(a3.left + 12, a3.top - 3),
+      Offset(a3.left + 42, a3.top + 28),
+    );
+    _addTinyFloretStem(
+      layers[3],
+      Offset(a3.right - 12, a3.top - 3),
+      Offset(a3.right - 42, a3.top + 28),
+    );
+    _addTinyFloretStem(
+      layers[3],
+      Offset(a3.left + 18, a3.bottom + 3),
+      Offset(a3.left + 48, a3.bottom - 26),
+    );
+    _addTinyFloretStem(
+      layers[3],
+      Offset(a3.right - 18, a3.bottom + 3),
+      Offset(a3.right - 48, a3.bottom - 26),
+    );
+
+    final a4 = ap[4];
+    _addLeafSprig(
+      layers[4],
+      origin: Offset(a4.left - 3, a4.top + 28),
+      tip: Offset(a4.left + 28, a4.top + 48),
+      bend: -6,
+      leafPairs: 3,
+      leafSize: 8.5,
+    );
+    _addLeafSprig(
+      layers[4],
+      origin: Offset(a4.right + 3, a4.bottom - 28),
+      tip: Offset(a4.right - 28, a4.bottom - 48),
+      bend: 6,
+      leafPairs: 3,
+      leafSize: 8.5,
+    );
+  }
+
+  // ===========================================================================
+  // ELEMENT 4: FRUIT / FIRE — Fruiting Orchard Boughs, Hanging Figs/Berries & Tendrils
+  // ===========================================================================
+  static void _buildFruitLayers(
+    List<Path> layers,
+    Size size,
+    List<Rect> ap,
+    Rect safe,
+  ) {
+    final w = size.width;
+    final h = size.height;
+    final wingReach = math.min(safe.left, w - safe.right);
+    final isMedium = w >= 540.0;
+    final isWide = w >= 820.0;
+
+    // --- LAYER 0 (Roasted fig-umber): Arching orchard boughs laden with hanging fruits ---
+    final a0 = ap[0];
+    // Top-left overarching orchard bough with hanging figs/rosehips
+    _addOrchardBough(
+      layers[0],
+      p0: Offset(a0.left - 8, a0.top + h * 0.34),
+      p1: Offset(a0.left + 24, a0.top + 10),
+      p2: Offset(a0.left + math.min(wingReach * 0.72, 96.0), a0.top + 2),
+      p3: Offset(a0.left + math.min(wingReach * 1.05, 156.0), a0.top + 30),
+      fruitCount: isMedium ? 4 : 3,
+      leafScale: isMedium ? 1.15 : 0.94,
+      hangDown: true,
+    );
+    // Right-side upper-right curving bough (kept clear of bottom-right bough!)
+    _addOrchardBough(
+      layers[0],
+      p0: Offset(a0.right + 8, a0.top + h * 0.42),
+      p1: Offset(a0.right - 20, a0.top + 16),
+      p2: Offset(a0.right - math.min(wingReach * 0.66, 88.0), a0.top + 8),
+      p3: Offset(a0.right - math.min(wingReach * 1.02, 148.0), a0.top + 36),
+      fruitCount: isMedium ? 4 : 3,
+      leafScale: isMedium ? 1.12 : 0.92,
+      hangDown: true,
+    );
+    // Bottom-left fruiting bough & broad orchard leaves
+    _addOrchardBough(
+      layers[0],
+      p0: Offset(a0.left - 4, a0.bottom + 6),
+      p1: Offset(a0.left + 38, a0.bottom - 14),
+      p2: Offset(a0.left + math.min(wingReach * 0.78, 114.0), a0.bottom - 10),
+      p3: Offset(a0.left + math.min(wingReach * 1.12, 174.0), a0.bottom - 30),
+      fruitCount: 3,
+      leafScale: 0.95,
+      hangDown: false,
+    );
+
+    if (isWide) {
+      // Wide wing fruiting branches hugging left-top and right-bottom shelves
+      _addOrchardBough(
+        layers[0],
+        p0: Offset(a0.left + 124, a0.top - 8),
+        p1: Offset(a0.left + 162, a0.top + 18),
+        p2: Offset(a0.left + 204, a0.top + 14),
+        p3: Offset(math.min(safe.left - 24, a0.left + 258), a0.top + 38),
+        fruitCount: 3,
+        leafScale: 0.98,
+        hangDown: true,
+      );
+      _addOrchardBough(
+        layers[0],
+        p0: Offset(a0.right - 16, a0.bottom + 8),
+        p1: Offset(a0.right - 72, a0.bottom - 16),
+        p2: Offset(a0.right - 142, a0.bottom - 12),
+        p3: Offset(math.max(safe.right + 28, a0.right - 220), a0.bottom - 38),
+        fruitCount: 3,
+        leafScale: 0.98,
+        hangDown: false,
+      );
+    }
+
+    // --- LAYER 1 (Spiced amber-sienna): Hanging berry racemes & mid-span grape garland ---
+    final a1 = ap[1];
+    _addBerryCluster(
+      layers[1],
+      anchor: Offset(
+        a1.right - math.min(wingReach * 0.36, 48.0),
+        a1.top + h * 0.40,
+      ),
+      dropLen: 46.0,
+      berryCount: 7,
+      radius: 5.5,
+    );
+    _addBerryCluster(
+      layers[1],
+      anchor: Offset(a1.left + 24, a1.top + h * 0.42),
+      dropLen: 42.0,
+      berryCount: 6,
+      radius: 5.0,
+    );
+    if (isMedium) {
+      // Mid-span upper grape/orchard vine with small hanging berry clusters
+      _addTrailingVine(
+        layers[1],
+        p0: Offset(w * 0.30, a1.top - 5),
+        p1: Offset(w * 0.44, a1.top + 16),
+        p2: Offset(w * 0.56, a1.top + 14),
+        p3: Offset(w * 0.70, a1.top - 5),
+        leafCount: isWide ? 7 : 5,
+        leafSize: 15.0,
+        stemWidth: 2.0,
+      );
+      _addBerryCluster(
+        layers[1],
+        anchor: Offset(w * 0.36, a1.top + 4),
+        dropLen: 28.0,
+        berryCount: 5,
+        radius: 4.3,
+      );
+      _addBerryCluster(
+        layers[1],
+        anchor: Offset(w * 0.64, a1.top + 4),
+        dropLen: 28.0,
+        berryCount: 5,
+        radius: 4.3,
+      );
+    }
+
+    // --- LAYER 2 (Harvest ochre): Mid-depth broad leaves & tendrils ---
+    final a2 = ap[2];
+    _addLeafSprig(
+      layers[2],
+      origin: Offset(a2.right + 4, a2.bottom - 28),
+      tip: Offset(a2.right - math.min(wingReach * 0.54, 78.0), a2.bottom - 62),
+      bend: 14,
+      leafPairs: 4,
+      leafSize: 14.0,
+    );
+    _addSpiralTendril(
+      layers[2],
+      origin: Offset(a2.left + 30, a2.bottom - 12),
+      direction: -0.9,
+      size: 22.0,
+    );
+    _addSpiralTendril(
+      layers[2],
+      origin: Offset(a2.right - 36, a2.top + 14),
+      direction: 2.3,
+      size: 22.0,
+    );
+
+    // --- LAYER 3 & 4 (Honey-straw & apricot-parchment): Delicate inner twigs & small berries ---
+    final a3 = ap[3];
+    _addLeafSprig(
+      layers[3],
+      origin: Offset(a3.left + 12, a3.top - 3),
+      tip: Offset(a3.left + 48, a3.top + 30),
+      bend: 10,
+      leafPairs: 4,
+      leafSize: 11.0,
+    );
+    _addLeafSprig(
+      layers[3],
+      origin: Offset(a3.right - 12, a3.bottom + 3),
+      tip: Offset(a3.right - 48, a3.bottom - 28),
+      bend: -10,
+      leafPairs: 4,
+      leafSize: 11.0,
+    );
+
+    final a4 = ap[4];
+    _addBerryCluster(
+      layers[4],
+      anchor: Offset(a4.left + 34, a4.top - 2),
+      dropLen: 22.0,
+      berryCount: 4,
+      radius: 3.6,
+    );
+    _addBerryCluster(
+      layers[4],
+      anchor: Offset(a4.right - 34, a4.top - 2),
+      dropLen: 22.0,
+      berryCount: 4,
+      radius: 3.6,
+    );
+  }
+
+  // ===========================================================================
+  // GRAY DAY / REST — Sparse Contemplative Dormant Winter Twigs & Seed Pods
+  // ===========================================================================
+  static void _buildRestLayers(
+    List<Path> layers,
+    Size size,
+    List<Rect> ap,
+    Rect safe,
+  ) {
+    final w = size.width;
+    final h = size.height;
+    final wingReach = math.min(safe.left, w - safe.right);
+
+    final a0 = ap[0];
+    _addWinterTwig(
+      layers[0],
+      origin: Offset(a0.left - 6, a0.top + h * 0.32),
+      tip: Offset(a0.left + math.min(wingReach * 0.86, 118.0), a0.top + 26),
+      bend: -18,
+    );
+    _addWinterTwig(
+      layers[0],
+      origin: Offset(a0.right + 6, a0.bottom - h * 0.24),
+      tip: Offset(
+        a0.right - math.min(wingReach * 0.82, 112.0),
+        a0.bottom - h * 0.52,
+      ),
+      bend: 16,
+    );
+
+    final a1 = ap[1];
+    _addWinterTwig(
+      layers[1],
+      origin: Offset(a1.left + 12, a1.bottom + 5),
+      tip: Offset(a1.left + math.min(wingReach * 0.72, 96.0), a1.bottom - 38),
+      bend: -12,
+    );
+    _addWinterTwig(
+      layers[1],
+      origin: Offset(a1.right - 16, a1.top - 5),
+      tip: Offset(a1.right - math.min(wingReach * 0.72, 96.0), a1.top + 38),
+      bend: 12,
+    );
+
+    final a2 = ap[2];
+    _addWinterTwig(
+      layers[2],
+      origin: Offset(a2.right + 4, a2.top + h * 0.36),
+      tip: Offset(a2.right - 46, a2.top + h * 0.50),
+      bend: -8,
+    );
+  }
+
+  // ===========================================================================
+  // LOW-LEVEL CLOCKWISE BOTANICAL GEOMETRY PRIMITIVES
+  // All primitives emit clockwise contours so PathFillType.nonZero always unions
+  // cleanly with zero overlap holes.
+  // ===========================================================================
+
+  static Offset _cubicPoint(
+    Offset p0,
+    Offset p1,
+    Offset p2,
+    Offset p3,
+    double t,
+  ) {
+    final u = 1.0 - t;
+    final uu = u * u;
+    final tt = t * t;
+    return Offset(
+      uu * u * p0.dx + 3 * uu * t * p1.dx + 3 * u * tt * p2.dx + tt * t * p3.dx,
+      uu * u * p0.dy + 3 * uu * t * p1.dy + 3 * u * tt * p2.dy + tt * t * p3.dy,
+    );
+  }
+
+  static Offset _cubicTangent(
+    Offset p0,
+    Offset p1,
+    Offset p2,
+    Offset p3,
+    double t,
+  ) {
+    final u = 1.0 - t;
+    final dx =
+        3 * u * u * (p1.dx - p0.dx) +
+        6 * u * t * (p2.dx - p1.dx) +
+        3 * t * t * (p3.dx - p2.dx);
+    final dy =
+        3 * u * u * (p1.dy - p0.dy) +
+        6 * u * t * (p2.dy - p1.dy) +
+        3 * t * t * (p3.dy - p2.dy);
+    final len = math.sqrt(dx * dx + dy * dy);
+    if (len < 1e-4) return const Offset(1.0, 0.0);
+    return Offset(dx / len, dy / len);
+  }
+
+  /// Adds a smooth clockwise tapered ribbon along a cubic Bézier curve.
+  static void _addTaperedCurve(
+    Path path,
+    Offset p0,
+    Offset p1,
+    Offset p2,
+    Offset p3,
+    double startWidth,
+    double endWidth, {
+    int steps = 16,
+  }) {
+    final topSide = <Offset>[];
+    final bottomSide = <Offset>[];
+
+    for (int i = 0; i <= steps; i++) {
+      final t = i / steps;
+      final pt = _cubicPoint(p0, p1, p2, p3, t);
+      final tan = _cubicTangent(p0, p1, p2, p3, t);
+      final halfW = ui.lerpDouble(startWidth, endWidth, t)! * 0.5;
+      // Top normal (tan.dy, -tan.dx), bottom normal (-tan.dy, tan.dx) -> clockwise!
+      topSide.add(Offset(pt.dx + tan.dy * halfW, pt.dy - tan.dx * halfW));
+      bottomSide.add(Offset(pt.dx - tan.dy * halfW, pt.dy + tan.dx * halfW));
+    }
+
+    path.moveTo(topSide.first.dx, topSide.first.dy);
+    for (int i = 1; i < topSide.length; i++) {
+      path.lineTo(topSide[i].dx, topSide[i].dy);
+    }
+    for (int i = bottomSide.length - 1; i >= 0; i--) {
+      path.lineTo(bottomSide[i].dx, bottomSide[i].dy);
+    }
+    path.close();
+  }
+
+  /// Adds an asymmetric, gently curved clockwise botanical leaf / fern pinna.
+  static void _addLeafBlade(
+    Path path, {
+    required Offset base,
+    required double angle,
+    required double length,
+    required double width,
+    double bend = 0.18,
+  }) {
+    final cosA = math.cos(angle);
+    final sinA = math.sin(angle);
+
+    Offset toWorld(double lx, double ly) {
+      return Offset(
+        base.dx + lx * cosA - ly * sinA,
+        base.dy + lx * sinA + ly * cosA,
+      );
+    }
+
+    final tip = toWorld(length, length * bend);
+    // Upper edge (negative local y -> clockwise when moving base -> tip).
+    final c1Top = toWorld(length * 0.28, -width * 0.62 + length * bend * 0.18);
+    final c2Top = toWorld(length * 0.72, -width * 0.42 + length * bend * 0.68);
+    // Lower edge (positive local y -> returning tip -> base keeps clockwise winding).
+    final c2Bot = toWorld(length * 0.68, width * 0.46 + length * bend * 0.65);
+    final c1Bot = toWorld(length * 0.24, width * 0.58 + length * bend * 0.14);
+
+    path.moveTo(base.dx, base.dy);
+    path.cubicTo(c1Top.dx, c1Top.dy, c2Top.dx, c2Top.dy, tip.dx, tip.dy);
+    path.cubicTo(c2Bot.dx, c2Bot.dy, c1Bot.dx, c1Bot.dy, base.dx, base.dy);
+    path.close();
+  }
+
+  /// Adds a full-anatomy arching fern frond with tapering rachis and staggered
+  /// alternating pinnae.
+  static void _addFernFrond(
+    Path path, {
+    required Offset origin,
+    required Offset ctrl1,
+    required Offset ctrl2,
+    required Offset tip,
+    required double maxPinnaLen,
+    int pairs = 15,
+    double stemWidth = 2.5,
+    double sweep = 0.42,
+  }) {
+    _addTaperedCurve(
+      path,
+      origin,
+      ctrl1,
+      ctrl2,
+      tip,
+      stemWidth,
+      0.75,
+      steps: 20,
+    );
+
+    for (int i = 0; i < pairs; i++) {
+      final t = 0.08 + (i / (pairs - 1)) * 0.85;
+      // Natural botanical frond envelope: broad lower-middle, tapering to fine curl.
+      final env = math
+          .pow(math.sin(math.pi * math.pow(t, 0.70)), 0.82)
+          .toDouble();
+      final pinnaLen = maxPinnaLen * (0.30 + 0.76 * env);
+      final pinnaW = (pinnaLen * 0.36).clamp(2.8, 8.2);
+
+      // Left pinna
+      final ptL = _cubicPoint(origin, ctrl1, ctrl2, tip, t);
+      final tanL = _cubicTangent(origin, ctrl1, ctrl2, tip, t);
+      final angL = math.atan2(tanL.dy, tanL.dx) - (math.pi * 0.44 - sweep * t);
+      _addLeafBlade(
+        path,
+        base: ptL,
+        angle: angL,
+        length: pinnaLen,
+        width: pinnaW,
+        bend: 0.16,
+      );
+
+      // Slightly staggered right pinna
+      final tR = (t + 0.022).clamp(0.08, 0.95);
+      final envR = math
+          .pow(math.sin(math.pi * math.pow(tR, 0.70)), 0.82)
+          .toDouble();
+      final pinnaLenR = maxPinnaLen * (0.30 + 0.76 * envR);
+      final pinnaWR = (pinnaLenR * 0.36).clamp(2.8, 8.2);
+      final ptR = _cubicPoint(origin, ctrl1, ctrl2, tip, tR);
+      final tanR = _cubicTangent(origin, ctrl1, ctrl2, tip, tR);
+      final angR = math.atan2(tanR.dy, tanR.dx) + (math.pi * 0.44 - sweep * tR);
+      _addLeafBlade(
+        path,
+        base: ptR,
+        angle: angR,
+        length: pinnaLenR,
+        width: pinnaWR,
+        bend: -0.16,
+      );
+    }
+
+    // Fine terminal leaflet at tip
+    final tipTan = _cubicTangent(origin, ctrl1, ctrl2, tip, 0.98);
+    _addLeafBlade(
+      path,
+      base: tip,
+      angle: math.atan2(tipTan.dy, tipTan.dx),
+      length: maxPinnaLen * 0.34,
+      width: 2.8,
+      bend: 0.06,
+    );
+  }
+
+  /// Adds an arching trailing vine with alternating petioled teardrop leaves
+  /// and optional curling spiral tendrils.
+  static void _addTrailingVine(
+    Path path, {
+    required Offset p0,
+    required Offset p1,
+    required Offset p2,
+    required Offset p3,
+    required int leafCount,
+    required double leafSize,
+    double stemWidth = 2.0,
+    bool withTendrils = true,
+  }) {
+    _addTaperedCurve(path, p0, p1, p2, p3, stemWidth, 0.9, steps: 18);
+
+    for (int i = 0; i < leafCount; i++) {
+      final t = 0.12 + (i / math.max(1, leafCount - 1)) * 0.78;
+      final pt = _cubicPoint(p0, p1, p2, p3, t);
+      final tan = _cubicTangent(p0, p1, p2, p3, t);
+      final side = i.isEven ? 1.0 : -1.0;
+      final stemAngle = math.atan2(tan.dy, tan.dx);
+      final leafAngle = stemAngle + side * (0.68 + (i % 3) * 0.10);
+      final scale = 0.76 + 0.32 * math.sin(math.pi * t);
+
+      // Tiny petiole stalk
+      final petioleTip = Offset(
+        pt.dx + math.cos(leafAngle) * (leafSize * 0.24),
+        pt.dy + math.sin(leafAngle) * (leafSize * 0.24),
+      );
+      _addTaperedCurve(
+        path,
+        pt,
+        pt,
+        petioleTip,
+        petioleTip,
+        1.3,
+        0.9,
+        steps: 3,
+      );
+
+      _addLeafBlade(
+        path,
+        base: petioleTip,
+        angle: leafAngle,
+        length: leafSize * scale,
+        width: leafSize * 0.58 * scale,
+        bend: side * 0.14,
+      );
+
+      if (withTendrils && i == leafCount ~/ 2) {
+        _addSpiralTendril(
+          path,
+          origin: pt,
+          direction: stemAngle - side * 1.15,
+          size: leafSize * 1.25,
+        );
+      }
+    }
+  }
+
+  /// Adds a delicate arching herb sprig with opposite/alternating leaflets.
+  static void _addLeafSprig(
+    Path path, {
+    required Offset origin,
+    required Offset tip,
+    required double bend,
+    required int leafPairs,
+    required double leafSize,
+  }) {
+    final mid = Offset.lerp(origin, tip, 0.5)!;
+    final dir = tip - origin;
+    final len = math.max(1.0, dir.distance);
+    final perp = Offset(-dir.dy / len, dir.dx / len);
+    final ctrl1 = Offset.lerp(origin, tip, 0.33)! + perp * bend;
+    final ctrl2 = mid + perp * (bend * 0.8);
+
+    _addTaperedCurve(path, origin, ctrl1, ctrl2, tip, 1.8, 0.7, steps: 12);
+
+    for (int i = 0; i < leafPairs; i++) {
+      final t = 0.18 + (i / math.max(1, leafPairs - 1)) * 0.72;
+      final pt = _cubicPoint(origin, ctrl1, ctrl2, tip, t);
+      final tan = _cubicTangent(origin, ctrl1, ctrl2, tip, t);
+      final ang = math.atan2(tan.dy, tan.dx);
+      final scale = 1.0 - t * 0.45;
+      final l = leafSize * scale;
+
+      _addLeafBlade(
+        path,
+        base: pt,
+        angle: ang - 0.78,
+        length: l,
+        width: l * 0.45,
+        bend: 0.12,
+      );
+      _addLeafBlade(
+        path,
+        base: pt,
+        angle: ang + 0.78,
+        length: l,
+        width: l * 0.45,
+        bend: -0.12,
+      );
+    }
+
+    final tipTan = _cubicTangent(origin, ctrl1, ctrl2, tip, 0.98);
+    _addLeafBlade(
+      path,
+      base: tip,
+      angle: math.atan2(tipTan.dy, tipTan.dx),
+      length: leafSize * 0.65,
+      width: leafSize * 0.30,
+      bend: 0.0,
+    );
+  }
+
+  /// Adds a curling spiral botanical tendril.
+  static void _addSpiralTendril(
+    Path path, {
+    required Offset origin,
+    required double direction,
+    required double size,
+  }) {
+    const int segments = 18;
+    final top = <Offset>[];
+    final bot = <Offset>[];
+
+    Offset sample(double t) {
+      final theta = direction + t * math.pi * 2.15;
+      final r = size * (0.14 + 0.42 * t) * (1.0 - 0.35 * t * t);
+      final driftX = math.cos(direction) * size * 0.48 * t;
+      final driftY = math.sin(direction) * size * 0.48 * t;
+      return Offset(
+        origin.dx + driftX + math.cos(theta) * r * t,
+        origin.dy + driftY + math.sin(theta) * r * t,
+      );
+    }
+
+    for (int i = 0; i <= segments; i++) {
+      final t = i / segments;
+      final pt = sample(t);
+      final ptNext = sample((t + 0.02).clamp(0.0, 1.0));
+      final ptPrev = sample((t - 0.02).clamp(0.0, 1.0));
+      final dx = ptNext.dx - ptPrev.dx;
+      final dy = ptNext.dy - ptPrev.dy;
+      final len = math.max(1e-4, math.sqrt(dx * dx + dy * dy));
+      final tx = dx / len;
+      final ty = dy / len;
+      final hw = ui.lerpDouble(1.3, 0.45, t)! * 0.5;
+      top.add(Offset(pt.dx + ty * hw, pt.dy - tx * hw));
+      bot.add(Offset(pt.dx - ty * hw, pt.dy + tx * hw));
+    }
+
+    path.moveTo(top.first.dx, top.first.dy);
+    for (int i = 1; i < top.length; i++) {
+      path.lineTo(top[i].dx, top[i].dy);
+    }
+    for (int i = bot.length - 1; i >= 0; i--) {
+      path.lineTo(bot[i].dx, bot[i].dy);
+    }
+    path.close();
+  }
+
+  /// Adds a sweeping, organically sinuous perennial root arch with curling
+  /// intertwined secondary rootlets and delicate tendrils.
+  static void _addSinuousRootArch(
+    Path path, {
+    required Offset origin,
+    required Offset ctrl1,
+    required Offset ctrl2,
+    required Offset tip,
+    required double baseWidth,
+    required double tendrilScale,
+    required bool mirror,
+  }) {
+    // Organic undulating main root body (gentle width swell near nodes)
+    const int steps = 22;
+    final top = <Offset>[];
+    final bot = <Offset>[];
+    for (int i = 0; i <= steps; i++) {
+      final t = i / steps;
+      final pt = _cubicPoint(origin, ctrl1, ctrl2, tip, t);
+      final tan = _cubicTangent(origin, ctrl1, ctrl2, tip, t);
+      final gnarl = 1.0 + 0.14 * math.sin(t * math.pi * 5.0);
+      final halfW =
+          ui.lerpDouble(baseWidth, 0.85, math.pow(t, 0.85).toDouble())! *
+          0.5 *
+          gnarl;
+      top.add(Offset(pt.dx + tan.dy * halfW, pt.dy - tan.dx * halfW));
+      bot.add(Offset(pt.dx - tan.dy * halfW, pt.dy + tan.dx * halfW));
+    }
+    path.moveTo(top.first.dx, top.first.dy);
+    for (int i = 1; i < top.length; i++) {
+      path.lineTo(top[i].dx, top[i].dy);
+    }
+    for (int i = bot.length - 1; i >= 0; i--) {
+      path.lineTo(bot[i].dx, bot[i].dy);
+    }
+    path.close();
+
+    // Sweeping sinuous secondary rootlets curling organically off alternating sides
+    const int branches = 7;
+    for (int i = 0; i < branches; i++) {
+      final t = 0.12 + (i / (branches - 1)) * 0.78;
+      final pt = _cubicPoint(origin, ctrl1, ctrl2, tip, t);
+      final tan = _cubicTangent(origin, ctrl1, ctrl2, tip, t);
+      final mainAng = math.atan2(tan.dy, tan.dx);
+      final side = (i.isEven ? 1.0 : -1.0) * (mirror ? -1.0 : 1.0);
+      final spreadAng = mainAng + side * (0.64 + (i % 3) * 0.14);
+      final len = (34.0 - i * 2.4) * tendrilScale;
+
+      final bEnd = Offset(
+        pt.dx + math.cos(spreadAng) * len,
+        pt.dy + math.sin(spreadAng) * len,
+      );
+      final bCtrl1 = Offset(
+        pt.dx + math.cos(spreadAng - side * 0.45) * len * 0.45,
+        pt.dy + math.sin(spreadAng - side * 0.45) * len * 0.45,
+      );
+      final bCtrl2 = Offset(
+        pt.dx + math.cos(spreadAng + side * 0.42) * len * 0.80,
+        pt.dy + math.sin(spreadAng + side * 0.42) * len * 0.80,
+      );
+      final w0 = (baseWidth * (0.46 - t * 0.24)).clamp(1.5, 3.6);
+      _addTaperedCurve(path, pt, bCtrl1, bCtrl2, bEnd, w0, 0.55, steps: 12);
+
+      // Fine tertiary curling root hair fork
+      if (i < 6) {
+        final forkPt = _cubicPoint(pt, bCtrl1, bCtrl2, bEnd, 0.50);
+        final forkAng = spreadAng + side * 0.58;
+        final forkLen = len * 0.54;
+        final forkEnd = Offset(
+          forkPt.dx + math.cos(forkAng) * forkLen,
+          forkPt.dy + math.sin(forkAng) * forkLen,
+        );
+        final forkCtrl = Offset(
+          forkPt.dx + math.cos(forkAng - side * 0.35) * forkLen * 0.55,
+          forkPt.dy + math.sin(forkAng - side * 0.35) * forkLen * 0.55,
+        );
+        _addTaperedCurve(
+          path,
+          forkPt,
+          forkCtrl,
+          forkEnd,
+          forkEnd,
+          w0 * 0.52,
+          0.45,
+          steps: 8,
+        );
+      }
+    }
+  }
+
+  /// Adds a leafy meadow flower stalk with slender curved stem-leaves.
+  static void _addLeafyFlowerStalk(
+    Path path, {
+    required Offset origin,
+    required Offset ctrl1,
+    required Offset ctrl2,
+    required Offset tip,
+    required double stemWidth,
+    required double leafSize,
+  }) {
+    _addTaperedCurve(
+      path,
+      origin,
+      ctrl1,
+      ctrl2,
+      tip,
+      stemWidth,
+      stemWidth * 0.52,
+      steps: 16,
+    );
+    for (final (t, side, scale) in const [
+      (0.32, 1.0, 1.05),
+      (0.54, -1.0, 0.92),
+      (0.72, 1.0, 0.76),
+    ]) {
+      final pt = _cubicPoint(origin, ctrl1, ctrl2, tip, t);
+      final tan = _cubicTangent(origin, ctrl1, ctrl2, tip, t);
+      final ang = math.atan2(tan.dy, tan.dx) + side * 0.58;
+      _addLeafBlade(
+        path,
+        base: pt,
+        angle: ang,
+        length: leafSize * scale,
+        width: leafSize * 0.34 * scale,
+        bend: side * 0.18,
+      );
+    }
+  }
+
+  /// Adds a delicate fan of fine subterranean root hairs.
+  static void _addRootHairTuft(
+    Path path,
+    Offset origin,
+    double baseAngle,
+    double length,
+  ) {
+    for (int i = -1; i <= 1; i++) {
+      final ang = baseAngle + i * 0.34;
+      final len = length * (i == 0 ? 1.0 : 0.76);
+      final tip = Offset(
+        origin.dx + math.cos(ang) * len,
+        origin.dy + math.sin(ang) * len,
+      );
+      final ctrl = Offset(
+        origin.dx + math.cos(ang + (i.isEven ? 0.24 : -0.24)) * len * 0.52,
+        origin.dy + math.sin(ang + (i.isEven ? 0.24 : -0.24)) * len * 0.52,
+      );
+      _addTaperedCurve(path, origin, ctrl, tip, tip, 1.8, 0.5, steps: 8);
+    }
+  }
+
+  /// Adds an airy multi-petal wildflower silhouette with crisp light gaps
+  /// between petals so each petal throws distinct radial shadows.
+  static void _addMeadowBlossom(
+    Path path, {
+    required Offset center,
+    required double radius,
+    int petals = 7,
+    double rotation = 0.0,
+  }) {
+    // Central pollen receptacle ring (clockwise circle)
+    _addClockwiseDisc(path, center, radius * 0.24);
+
+    for (int i = 0; i < petals; i++) {
+      final ang = rotation + (i / petals) * math.pi * 2.0;
+      final petalBase = Offset(
+        center.dx + math.cos(ang) * (radius * 0.18),
+        center.dy + math.sin(ang) * (radius * 0.18),
+      );
+      final petalLen = radius * (0.86 + 0.08 * math.sin(i * 2.1));
+      final petalW = (radius * (2.5 / petals)).clamp(5.0, 12.0);
+      _addPetal(
+        path,
+        base: petalBase,
+        angle: ang,
+        length: petalLen,
+        width: petalW,
+      );
+    }
+  }
+
+  /// Adds a cupped/teardrop clockwise blossom petal.
+  static void _addPetal(
+    Path path, {
+    required Offset base,
+    required double angle,
+    required double length,
+    required double width,
+  }) {
+    final cosA = math.cos(angle);
+    final sinA = math.sin(angle);
+    Offset toW(double lx, double ly) => Offset(
+      base.dx + lx * cosA - ly * sinA,
+      base.dy + lx * sinA + ly * cosA,
+    );
+
+    final tip = toW(length, 0);
+    final c1Top = toW(length * 0.32, -width * 0.58);
+    final c2Top = toW(length * 0.88, -width * 0.52);
+    final c2Bot = toW(length * 0.88, width * 0.52);
+    final c1Bot = toW(length * 0.32, width * 0.58);
+
+    path.moveTo(base.dx, base.dy);
+    path.cubicTo(c1Top.dx, c1Top.dy, c2Top.dx, c2Top.dy, tip.dx, tip.dy);
+    path.cubicTo(c2Bot.dx, c2Bot.dy, c1Bot.dx, c1Bot.dy, base.dx, base.dy);
+    path.close();
+  }
+
+  /// Adds a nodding flower bud with cupped sepals.
+  static void _addFlowerBud(
+    Path path,
+    Offset base, {
+    required double angle,
+    required double size,
+  }) {
+    _addLeafBlade(
+      path,
+      base: base,
+      angle: angle,
+      length: size,
+      width: size * 0.54,
+      bend: 0.0,
+    );
+    _addLeafBlade(
+      path,
+      base: base,
+      angle: angle - 0.42,
+      length: size * 0.72,
+      width: size * 0.22,
+      bend: -0.18,
+    );
+    _addLeafBlade(
+      path,
+      base: base,
+      angle: angle + 0.42,
+      length: size * 0.72,
+      width: size * 0.22,
+      bend: 0.18,
+    );
+  }
+
+  /// Adds slender arching meadow grass blades fanning from a bottom corner.
+  static void _addMeadowGrassCluster(
+    Path path, {
+    required Offset origin,
+    required double reachX,
+    required double reachY,
+    required double direction,
+  }) {
+    final specs = [
+      (0.32, 0.92, 2.2),
+      (0.60, 0.74, 2.0),
+      (0.88, 0.46, 1.8),
+      (1.05, 0.24, 1.6),
+    ];
+    for (final (rx, ry, width) in specs) {
+      final tip = Offset(
+        origin.dx + direction * reachX * rx,
+        origin.dy - reachY * ry,
+      );
+      final c1 = Offset(
+        origin.dx + direction * reachX * rx * 0.22,
+        origin.dy - reachY * ry * 0.62,
+      );
+      final c2 = Offset(
+        origin.dx + direction * reachX * rx * 0.64,
+        origin.dy - reachY * ry * 0.96,
+      );
+      _addTaperedCurve(path, origin, c1, c2, tip, width, 0.4, steps: 12);
+    }
+  }
+
+  /// Adds an arching flower-bud garland along widened top/bottom shelves.
+  static void _addFlowerGarland(
+    Path path, {
+    required Offset start,
+    required Offset end,
+    required double sag,
+    required int budCount,
+  }) {
+    final c1 = Offset.lerp(start, end, 0.33)! + Offset(0, sag);
+    final c2 = Offset.lerp(start, end, 0.67)! + Offset(0, sag);
+    _addTaperedCurve(path, start, c1, c2, end, 1.8, 1.0, steps: 16);
+
+    for (int i = 0; i < budCount; i++) {
+      final t = 0.20 + (i / math.max(1, budCount - 1)) * 0.60;
+      final pt = _cubicPoint(start, c1, c2, end, t);
+      final ang = sag >= 0
+          ? math.pi * 0.5 + (i.isEven ? -0.35 : 0.35)
+          : -math.pi * 0.5 + (i.isEven ? 0.35 : -0.35);
+      final stemEnd = Offset(
+        pt.dx + math.cos(ang) * 10,
+        pt.dy + math.sin(ang) * 10,
+      );
+      _addTaperedCurve(path, pt, pt, stemEnd, stemEnd, 1.2, 0.8, steps: 3);
+      if (i == budCount ~/ 2) {
+        _addMeadowBlossom(
+          path,
+          center: stemEnd,
+          radius: 11.5,
+          petals: 6,
+          rotation: 0.2,
+        );
+      } else {
+        _addFlowerBud(path, stemEnd, angle: ang, size: 10.5);
+      }
+    }
+  }
+
+  /// Adds a tiny delicate inner chamomile floret on a curved stem.
+  static void _addTinyFloretStem(Path path, Offset origin, Offset tip) {
+    final ctrl = Offset(
+      ui.lerpDouble(origin.dx, tip.dx, 0.45)!,
+      ui.lerpDouble(origin.dy, tip.dy, 0.72)!,
+    );
+    _addTaperedCurve(path, origin, ctrl, tip, tip, 1.5, 0.8, steps: 8);
+    _addMeadowBlossom(path, center: tip, radius: 9.5, petals: 6, rotation: 0.4);
+  }
+
+  /// Adds a fruiting orchard bough with broad leaves and hanging fruits/rosehips.
+  static void _addOrchardBough(
+    Path path, {
+    required Offset p0,
+    required Offset p1,
+    required Offset p2,
+    required Offset p3,
+    required int fruitCount,
+    required double leafScale,
+    required bool hangDown,
+  }) {
+    _addTaperedCurve(path, p0, p1, p2, p3, 3.6, 1.1, steps: 18);
+
+    // Broad orchard leaves along the bough
+    const int leaves = 6;
+    for (int i = 0; i < leaves; i++) {
+      final t = 0.14 + (i / (leaves - 1)) * 0.78;
+      final pt = _cubicPoint(p0, p1, p2, p3, t);
+      final tan = _cubicTangent(p0, p1, p2, p3, t);
+      final ang = math.atan2(tan.dy, tan.dx);
+      final side = i.isEven ? -1.0 : 1.0;
+      final len = (22.0 - i * 1.4) * leafScale;
+      _addLeafBlade(
+        path,
+        base: pt,
+        angle: ang + side * 0.76,
+        length: len,
+        width: len * 0.64,
+        bend: side * 0.12,
+      );
+    }
+
+    // Hanging plump fruits (figs / rosehips with crown tips) on curved pedicels
+    for (int i = 0; i < fruitCount; i++) {
+      final t = 0.24 + (i / math.max(1, fruitCount - 1)) * 0.56;
+      final pt = _cubicPoint(p0, p1, p2, p3, t);
+      final dropDir = hangDown ? 1.0 : -1.0;
+      final pedicelLen = (12.0 + (i % 2) * 5.0) * leafScale;
+      final fruitTop = Offset(
+        pt.dx + (i.isEven ? 3.0 : -3.0),
+        pt.dy + dropDir * pedicelLen,
+      );
+      _addTaperedCurve(
+        path,
+        pt,
+        Offset(pt.dx, pt.dy + dropDir * pedicelLen * 0.5),
+        fruitTop,
+        fruitTop,
+        1.5,
+        1.1,
+        steps: 6,
+      );
+      _addHangingFruit(
+        path,
+        stemPoint: fruitTop,
+        radius: (8.5 - i * 0.6) * leafScale,
+        downward: hangDown,
+      );
+    }
+  }
+
+  /// Adds a plump hanging fig / rosehip fruit silhouette with delicate crown calyx.
+  static void _addHangingFruit(
+    Path path, {
+    required Offset stemPoint,
+    required double radius,
+    required bool downward,
+  }) {
+    final s = downward ? 1.0 : -1.0;
+    final tip = Offset(stemPoint.dx, stemPoint.dy + s * radius * 2.15);
+    // Clockwise teardrop/fig silhouette
+    if (downward) {
+      path.moveTo(stemPoint.dx, stemPoint.dy);
+      path.cubicTo(
+        stemPoint.dx + radius * 0.45,
+        stemPoint.dy + radius * 0.35,
+        stemPoint.dx + radius * 1.15,
+        stemPoint.dy + radius * 1.35,
+        tip.dx,
+        tip.dy,
+      );
+      path.cubicTo(
+        stemPoint.dx - radius * 1.15,
+        stemPoint.dy + radius * 1.35,
+        stemPoint.dx - radius * 0.45,
+        stemPoint.dy + radius * 0.35,
+        stemPoint.dx,
+        stemPoint.dy,
+      );
+      path.close();
+    } else {
+      path.moveTo(stemPoint.dx, stemPoint.dy);
+      path.cubicTo(
+        stemPoint.dx - radius * 0.45,
+        stemPoint.dy - radius * 0.35,
+        stemPoint.dx - radius * 1.15,
+        stemPoint.dy - radius * 1.35,
+        tip.dx,
+        tip.dy,
+      );
+      path.cubicTo(
+        stemPoint.dx + radius * 1.15,
+        stemPoint.dy - radius * 1.35,
+        stemPoint.dx + radius * 0.45,
+        stemPoint.dy - radius * 0.35,
+        stemPoint.dx,
+        stemPoint.dy,
+      );
+      path.close();
+    }
+    // Delicate calyx sepals at the crown
+    final baseAng = downward ? math.pi * 0.5 : -math.pi * 0.5;
+    _addLeafBlade(
+      path,
+      base: tip,
+      angle: baseAng - 0.55,
+      length: radius * 0.55,
+      width: 2.0,
+      bend: 0.0,
+    );
+    _addLeafBlade(
+      path,
+      base: tip,
+      angle: baseAng + 0.55,
+      length: radius * 0.55,
+      width: 2.0,
+      bend: 0.0,
+    );
+  }
+
+  /// Adds a pendant raceme cluster of berries hanging from [anchor].
+  static void _addBerryCluster(
+    Path path, {
+    required Offset anchor,
+    required double dropLen,
+    required int berryCount,
+    required double radius,
+  }) {
+    final bottom = Offset(anchor.dx + 4.0, anchor.dy + dropLen);
+    _addTaperedCurve(
+      path,
+      anchor,
+      Offset(anchor.dx - 4.0, anchor.dy + dropLen * 0.35),
+      Offset(anchor.dx + 6.0, anchor.dy + dropLen * 0.72),
+      bottom,
+      1.6,
+      0.8,
+      steps: 10,
+    );
+
+    for (int i = 0; i < berryCount; i++) {
+      final t = 0.25 + (i / math.max(1, berryCount - 1)) * 0.75;
+      final side = i.isEven ? -1.0 : 1.0;
+      final spread = (1.0 - t * 0.45) * radius * 1.85;
+      final berryCenter = Offset(
+        anchor.dx + side * spread + (i % 3 - 1) * 1.2,
+        anchor.dy + dropLen * t,
+      );
+      final stemNode = Offset(anchor.dx, anchor.dy + dropLen * (t - 0.12));
+      _addTaperedCurve(
+        path,
+        stemNode,
+        stemNode,
+        berryCenter,
+        berryCenter,
+        1.0,
+        0.8,
+        steps: 3,
+      );
+      _addClockwiseDisc(path, berryCenter, radius * (0.82 + 0.22 * (1.0 - t)));
+    }
+  }
+
+  /// Adds a sparse forked dormant winter twig with resting buds.
+  static void _addWinterTwig(
+    Path path, {
+    required Offset origin,
+    required Offset tip,
+    required double bend,
+  }) {
+    final dir = tip - origin;
+    final len = math.max(1.0, dir.distance);
+    final perp = Offset(-dir.dy / len, dir.dx / len);
+    final c1 = Offset.lerp(origin, tip, 0.35)! + perp * bend;
+    final c2 = Offset.lerp(origin, tip, 0.70)! + perp * (bend * 0.45);
+    _addTaperedCurve(path, origin, c1, c2, tip, 2.8, 0.8, steps: 14);
+
+    for (final (t, side, fLen) in const [
+      (0.36, 1.0, 28.0),
+      (0.64, -1.0, 22.0),
+    ]) {
+      final pt = _cubicPoint(origin, c1, c2, tip, t);
+      final tan = _cubicTangent(origin, c1, c2, tip, t);
+      final ang = math.atan2(tan.dy, tan.dx) + side * 0.62;
+      final fTip = Offset(
+        pt.dx + math.cos(ang) * fLen,
+        pt.dy + math.sin(ang) * fLen,
+      );
+      _addTaperedCurve(path, pt, pt, fTip, fTip, 1.7, 0.65, steps: 6);
+      _addLeafBlade(
+        path,
+        base: fTip,
+        angle: ang,
+        length: 7.5,
+        width: 3.6,
+        bend: 0.0,
+      );
+    }
+  }
+
+  /// Adds a clockwise circular disc (`addOval` in Flutter is clockwise).
+  static void _addClockwiseDisc(Path path, Offset center, double radius) {
+    path.addOval(Rect.fromCircle(center: center, radius: radius));
+  }
+}

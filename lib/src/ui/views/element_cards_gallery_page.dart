@@ -5,16 +5,20 @@ import 'package:google_fonts/google_fonts.dart';
 
 import '../../core/models/models.dart';
 import '../components/plant_quality_card.dart';
+import '../components/psaligrafi_shadowbox_card.dart';
 
 /// Display mode for the watercolor gallery page.
 enum GalleryDisplayMode {
+  /// Displays the adaptive full-width Psaligrafi papercut shadowbox across elements & sun times.
+  psaligrafiAdaptive,
+
   /// Displays the dynamic diurnal sun shading (Morning, Noon, Evening, Night).
   diurnalSunCycle,
 
-  /// Displays the four distinct watercolor texture styles side-by-side on a single element.
+  /// Displays the four distinct legacy watercolor texture styles side-by-side on a single element.
   textureComparison,
 
-  /// Displays all four element cards (Earth, Water, Air, Fire) with a chosen texture style.
+  /// Displays all four legacy element cards (Earth, Water, Air, Fire) with a chosen texture style.
   elementsGrid,
 }
 
@@ -37,9 +41,13 @@ final class ElementCardsGalleryPage extends StatefulWidget {
 
 final class _ElementCardsGalleryPageState
     extends State<ElementCardsGalleryPage> {
-  GalleryDisplayMode _mode = GalleryDisplayMode.diurnalSunCycle;
+  GalleryDisplayMode _mode = GalleryDisplayMode.psaligrafiAdaptive;
   PlantQuality _comparisonElement = PlantQuality.root;
   WatercolorTextureStyle _activeTextureStyle = WatercolorTextureStyle.lazure;
+  bool _diurnalUsePsaligrafi = true;
+  PsaligrafiArtworkLayout _psaligrafiArtworkLayout =
+      PsaligrafiArtworkLayout.centeredPlate;
+  int _selectedDiurnalIndex = 1; // 0=Morning, 1=Noon, 2=Evening, 3=Night
   bool _animate = true;
 
   CalendarInfo _buildInfo({
@@ -100,22 +108,26 @@ final class _ElementCardsGalleryPageState
       (
         DateTime(now.year, now.month, now.day, 7, 30),
         'Morning (07:30)',
-        'Sun in East — Light from Left',
+        'Sun Rising in East — Warm Dawn Rays from Left',
+        '07:30 East',
       ),
       (
         DateTime(now.year, now.month, now.day, 12, 30),
         'Solar Noon (12:30)',
-        'Sun at Zenith — Light from Overhead',
+        'Sun at Zenith — Radiant Overhead Illumination',
+        '12:30 Zenith',
       ),
       (
         DateTime(now.year, now.month, now.day, 18, 30),
         'Evening (18:30)',
-        'Sun in West — Light from Right',
+        'Golden Hour in West — Backlit Sunset Glow from Right',
+        '18:30 West',
       ),
       (
         DateTime(now.year, now.month, now.day, 23, 0),
         'Night (23:00)',
-        'Moonlight — Silvery Twilight',
+        'Crescent Moon Overhead — Silvery Indigo Nocturne',
+        '23:00 Night',
       ),
     ];
 
@@ -139,14 +151,20 @@ final class _ElementCardsGalleryPageState
           ),
         ),
         actions: [
-          IconButton(
-            tooltip: _animate ? 'Pause Animation' : 'Resume Animation',
-            icon: Icon(
-              _animate ? Icons.pause_circle_outline : Icons.play_circle_outline,
-              color: Colors.white70,
+          if (_mode == GalleryDisplayMode.textureComparison ||
+              _mode == GalleryDisplayMode.elementsGrid ||
+              (_mode == GalleryDisplayMode.diurnalSunCycle &&
+                  !_diurnalUsePsaligrafi))
+            IconButton(
+              tooltip: _animate ? 'Pause Animation' : 'Resume Animation',
+              icon: Icon(
+                _animate
+                    ? Icons.pause_circle_outline
+                    : Icons.play_circle_outline,
+                color: Colors.white70,
+              ),
+              onPressed: () => setState(() => _animate = !_animate),
             ),
-            onPressed: () => setState(() => _animate = !_animate),
-          ),
           if (widget.onBackToApp != null)
             Padding(
               padding: const EdgeInsets.only(right: 12.0),
@@ -192,6 +210,11 @@ final class _ElementCardsGalleryPageState
                   ),
                   segments: const [
                     ButtonSegment(
+                      value: GalleryDisplayMode.psaligrafiAdaptive,
+                      icon: Icon(Icons.layers_outlined, size: 16),
+                      label: Text('Psaligrafi (Full-Width)'),
+                    ),
+                    ButtonSegment(
                       value: GalleryDisplayMode.diurnalSunCycle,
                       icon: Icon(Icons.wb_sunny_outlined, size: 16),
                       label: Text('Diurnal Sun Cycle'),
@@ -199,12 +222,12 @@ final class _ElementCardsGalleryPageState
                     ButtonSegment(
                       value: GalleryDisplayMode.textureComparison,
                       icon: Icon(Icons.texture, size: 16),
-                      label: Text('Compare 4 Textures'),
+                      label: Text('Legacy Textures'),
                     ),
                     ButtonSegment(
                       value: GalleryDisplayMode.elementsGrid,
                       icon: Icon(Icons.grid_view, size: 16),
-                      label: Text('All 4 Elements'),
+                      label: Text('Legacy Elements'),
                     ),
                   ],
                   selected: {_mode},
@@ -214,7 +237,8 @@ final class _ElementCardsGalleryPageState
                 ),
 
                 // Contextual Filter Chips
-                if (_mode == GalleryDisplayMode.textureComparison ||
+                if (_mode == GalleryDisplayMode.psaligrafiAdaptive ||
+                    _mode == GalleryDisplayMode.textureComparison ||
                     _mode == GalleryDisplayMode.diurnalSunCycle)
                   Wrap(
                     spacing: 4,
@@ -247,6 +271,97 @@ final class _ElementCardsGalleryPageState
                             }
                           },
                         ),
+                      if (_mode == GalleryDisplayMode.psaligrafiAdaptive) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          'Sun Time: ',
+                          style: GoogleFonts.outfit(
+                            color: Colors.white70,
+                            fontSize: 13,
+                          ),
+                        ),
+                        for (int i = 0; i < diurnalVariants.length; i++)
+                          ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              diurnalVariants[i].$4,
+                              style: GoogleFonts.outfit(fontSize: 11),
+                            ),
+                            selected: _selectedDiurnalIndex == i,
+                            onSelected: (selected) {
+                              if (selected) {
+                                setState(() => _selectedDiurnalIndex = i);
+                              }
+                            },
+                          ),
+                      ],
+                      if (_mode == GalleryDisplayMode.psaligrafiAdaptive ||
+                          (_mode == GalleryDisplayMode.diurnalSunCycle &&
+                              _diurnalUsePsaligrafi)) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          'Watercolor: ',
+                          style: GoogleFonts.outfit(
+                            color: Colors.white70,
+                            fontSize: 13,
+                          ),
+                        ),
+                        for (final (layout, label) in const [
+                          (
+                            PsaligrafiArtworkLayout.centeredPlate,
+                            'Centered Behind Text',
+                          ),
+                          (
+                            PsaligrafiArtworkLayout.editorialSplit,
+                            'Split Plate',
+                          ),
+                          (PsaligrafiArtworkLayout.none, 'Paper Only'),
+                        ])
+                          ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              label,
+                              style: GoogleFonts.outfit(fontSize: 11),
+                            ),
+                            selected: _psaligrafiArtworkLayout == layout,
+                            onSelected: (selected) {
+                              if (selected) {
+                                setState(
+                                  () => _psaligrafiArtworkLayout = layout,
+                                );
+                              }
+                            },
+                          ),
+                      ],
+                      if (_mode == GalleryDisplayMode.diurnalSunCycle) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          'Style: ',
+                          style: GoogleFonts.outfit(
+                            color: Colors.white70,
+                            fontSize: 13,
+                          ),
+                        ),
+                        for (final (usePsaligrafi, label) in const [
+                          (true, 'Psaligrafi'),
+                          (false, 'Legacy Frame'),
+                        ])
+                          ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              label,
+                              style: GoogleFonts.outfit(fontSize: 11),
+                            ),
+                            selected: _diurnalUsePsaligrafi == usePsaligrafi,
+                            onSelected: (selected) {
+                              if (selected) {
+                                setState(
+                                  () => _diurnalUsePsaligrafi = usePsaligrafi,
+                                );
+                              }
+                            },
+                          ),
+                      ],
                     ],
                   )
                 else
@@ -284,161 +399,230 @@ final class _ElementCardsGalleryPageState
 
           // Main Viewport
           Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                const padV = 12.0;
-                const padH = 16.0;
-                const gap = 16.0;
-
-                final availH =
-                    (constraints.maxHeight.isFinite
-                        ? constraints.maxHeight
-                        : 800.0) -
-                    padV * 2;
-                final availW =
-                    (constraints.maxWidth.isFinite
-                        ? constraints.maxWidth
-                        : 800.0) -
-                    padH * 2;
-                final hasCaptions =
-                    _mode == GalleryDisplayMode.textureComparison ||
-                    _mode == GalleryDisplayMode.diurnalSunCycle;
-
-                // Subtract height for badge caption if in texture comparison or diurnal mode
-                final captionHeight = hasCaptions ? 40.0 : 0.0;
-                final rawHeight = (((availH - gap) / 2) - captionHeight).clamp(
-                  200.0,
-                  350.0,
-                );
-                final maxCardW = ((availW - gap) / 2).clamp(160.0, 360.0);
-                final targetCardWidth = math.min(rawHeight / 1.05, maxCardW);
-                final targetCardHeight = targetCardWidth * 1.05;
-
-                final infoForElement = _buildInfo(
-                  quality: _comparisonElement,
-                  message: '',
-                );
-
-                Widget buildCardItem(int index) {
-                  final Widget card;
-                  String title;
-                  String subtitle;
-
-                  if (_mode == GalleryDisplayMode.diurnalSunCycle) {
-                    final item = diurnalVariants[index];
-                    card = PlantQualityCard(
-                      info: infoForElement,
-                      selectedTime: item.$1,
-                      animate: _animate,
-                      textureStyle: _activeTextureStyle,
-                    );
-                    title = item.$2;
-                    subtitle = item.$3;
-                  } else if (_mode == GalleryDisplayMode.textureComparison) {
-                    final variant = textureVariants[index];
-                    card = PlantQualityCard(
-                      info: infoForElement,
-                      selectedTime: now,
-                      animate: _animate,
-                      textureStyle: variant.$1,
-                    );
-                    title = variant.$2;
-                    subtitle = variant.$3;
-                  } else {
-                    final item = elementCards[index];
-                    card = PlantQualityCard(
-                      info: item.$2,
-                      selectedTime: now,
-                      animate: _animate,
-                      textureStyle: _activeTextureStyle,
-                    );
-                    title = item.$1;
-                    subtitle = item.$2.message;
-                  }
-
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: targetCardWidth,
-                        height: targetCardHeight,
-                        child: card,
-                      ),
-                      if (hasCaptions) ...[
-                        const SizedBox(height: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 3,
+            child: _mode == GalleryDisplayMode.psaligrafiAdaptive
+                ? SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 16,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        PsaligrafiShadowboxCard(
+                          info: _buildInfo(
+                            quality: _comparisonElement,
+                            message: '',
                           ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.08),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.12),
+                          selectedTime:
+                              diurnalVariants[_selectedDiurnalIndex].$1,
+                          artworkLayout: _psaligrafiArtworkLayout,
+                        ),
+                        const SizedBox(height: 20),
+                        for (final item in elementCards)
+                          if (item.$2.quality != _comparisonElement) ...[
+                            PsaligrafiShadowboxCard(
+                              info: item.$2,
+                              selectedTime:
+                                  diurnalVariants[_selectedDiurnalIndex].$1,
+                              artworkLayout: _psaligrafiArtworkLayout,
+                            ),
+                            const SizedBox(height: 16),
+                          ],
+                      ],
+                    ),
+                  )
+                : (_mode == GalleryDisplayMode.diurnalSunCycle &&
+                      _diurnalUsePsaligrafi)
+                ? SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 16,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final item in diurnalVariants) ...[
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Text(
+                              '${item.$2} — ${item.$3}',
+                              style: GoogleFonts.outfit(
+                                color: Colors.white70,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                title,
-                                style: GoogleFonts.outfit(
-                                  color: Colors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
+                          PsaligrafiShadowboxCard(
+                            info: _buildInfo(
+                              quality: _comparisonElement,
+                              message: '',
+                            ),
+                            selectedTime: item.$1,
+                            artworkLayout: _psaligrafiArtworkLayout,
+                          ),
+                          const SizedBox(height: 16),
+                        ],
+                      ],
+                    ),
+                  )
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      const padV = 12.0;
+                      const padH = 16.0;
+                      const gap = 16.0;
+
+                      final availH =
+                          (constraints.maxHeight.isFinite
+                              ? constraints.maxHeight
+                              : 800.0) -
+                          padV * 2;
+                      final availW =
+                          (constraints.maxWidth.isFinite
+                              ? constraints.maxWidth
+                              : 800.0) -
+                          padH * 2;
+                      final hasCaptions =
+                          _mode == GalleryDisplayMode.textureComparison ||
+                          _mode == GalleryDisplayMode.diurnalSunCycle;
+
+                      // Subtract height for badge caption if in texture comparison or diurnal mode
+                      final captionHeight = hasCaptions ? 40.0 : 0.0;
+                      final rawHeight = (((availH - gap) / 2) - captionHeight)
+                          .clamp(200.0, 350.0);
+                      final maxCardW = ((availW - gap) / 2).clamp(160.0, 360.0);
+                      final targetCardWidth = math.min(
+                        rawHeight / 1.05,
+                        maxCardW,
+                      );
+                      final targetCardHeight = targetCardWidth * 1.05;
+
+                      final infoForElement = _buildInfo(
+                        quality: _comparisonElement,
+                        message: '',
+                      );
+
+                      Widget buildCardItem(int index) {
+                        final Widget card;
+                        String title;
+                        String subtitle;
+
+                        if (_mode == GalleryDisplayMode.diurnalSunCycle) {
+                          final item = diurnalVariants[index];
+                          card = PlantQualityCard(
+                            info: infoForElement,
+                            selectedTime: item.$1,
+                            animate: _animate,
+                            textureStyle: _activeTextureStyle,
+                          );
+                          title = item.$2;
+                          subtitle = item.$3;
+                        } else if (_mode ==
+                            GalleryDisplayMode.textureComparison) {
+                          final variant = textureVariants[index];
+                          card = PlantQualityCard(
+                            info: infoForElement,
+                            selectedTime: now,
+                            animate: _animate,
+                            textureStyle: variant.$1,
+                          );
+                          title = variant.$2;
+                          subtitle = variant.$3;
+                        } else {
+                          final item = elementCards[index];
+                          card = PlantQualityCard(
+                            info: item.$2,
+                            selectedTime: now,
+                            animate: _animate,
+                            textureStyle: _activeTextureStyle,
+                          );
+                          title = item.$1;
+                          subtitle = item.$2.message;
+                        }
+
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: targetCardWidth,
+                              height: targetCardHeight,
+                              child: card,
+                            ),
+                            if (hasCaptions) ...[
+                              const SizedBox(height: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 3,
                                 ),
-                              ),
-                              Text(
-                                subtitle,
-                                style: GoogleFonts.outfit(
-                                  color: Colors.white60,
-                                  fontSize: 10,
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.08),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.12),
+                                  ),
+                                ),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      title,
+                                      style: GoogleFonts.outfit(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    Text(
+                                      subtitle,
+                                      style: GoogleFonts.outfit(
+                                        color: Colors.white60,
+                                        fontSize: 10,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
+                          ],
+                        );
+                      }
+
+                      return SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: padH,
+                          vertical: padV,
+                        ),
+                        child: Center(
+                          child: SizedBox(
+                            width: targetCardWidth * 2 + gap,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    buildCardItem(0),
+                                    const SizedBox(width: gap),
+                                    buildCardItem(1),
+                                  ],
+                                ),
+                                const SizedBox(height: gap),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    buildCardItem(2),
+                                    const SizedBox(width: gap),
+                                    buildCardItem(3),
+                                  ],
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                      ],
-                    ],
-                  );
-                }
-
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: padH,
-                    vertical: padV,
+                      );
+                    },
                   ),
-                  child: Center(
-                    child: SizedBox(
-                      width: targetCardWidth * 2 + gap,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              buildCardItem(0),
-                              const SizedBox(width: gap),
-                              buildCardItem(1),
-                            ],
-                          ),
-                          const SizedBox(height: gap),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              buildCardItem(2),
-                              const SizedBox(width: gap),
-                              buildCardItem(3),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
           ),
         ],
       ),

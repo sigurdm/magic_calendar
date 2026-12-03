@@ -17,6 +17,7 @@ import '../components/organic_vessel_container.dart';
 import '../components/planetary_ribbon.dart';
 import '../components/plant_quality_card.dart';
 import '../components/plant_recommendations_card.dart';
+import '../components/psaligrafi_shadowbox_card.dart';
 import '../components/task_planner_card.dart';
 import '../components/week_ahead_card.dart';
 import '../theme/goethean_palette.dart';
@@ -778,9 +779,21 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
                                 builder: (context, _) {
                                   final info = _infoNotifier.value;
                                   if (info == null) {
-                                    return const SizedBox(height: 140);
+                                    return LayoutBuilder(
+                                      builder: (context, constraints) {
+                                        final w = constraints.maxWidth.isFinite
+                                            ? constraints.maxWidth
+                                            : 400.0;
+                                        return SizedBox(
+                                          height:
+                                              PsaligrafiShadowboxCard.heightFor(
+                                                w,
+                                              ),
+                                        );
+                                      },
+                                    );
                                   }
-                                  return PlantQualityCard(
+                                  return PsaligrafiShadowboxCard(
                                     info: info,
                                     selectedTime: _cardDateNotifier.value,
                                   );
