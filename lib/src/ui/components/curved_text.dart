@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../theme/system_font_cache.dart';
+
 /// Widget that renders typography along an arbitrary 2D geometric [Path].
 ///
 /// {@example example/curved_text_example.dart}
@@ -61,6 +63,7 @@ final class CurvedText extends StatelessWidget {
           style: style,
           startOffset: startOffset,
           centerText: centerText,
+          repaint: SystemFontCache.repaintListenable,
         ),
       ),
     );
@@ -85,6 +88,7 @@ final class _CachedCurvedGlyphRun {
 /// performs zero [TextPainter.layout] calls on cache hits.
 final class CurvedTextPainter extends CustomPainter {
   static const int _maxGlyphCacheEntries = 64;
+  static int _glyphCacheFontEpoch = -1;
   static final LinkedHashMap<
     (String, TextStyle, double, TextDirection),
     _CachedCurvedGlyphRun
@@ -94,14 +98,26 @@ final class CurvedTextPainter extends CustomPainter {
   /// Number of cached glyph runs currently stored in memory.
   static int get cachedGlyphRunCount => _glyphCache.length;
 
-  /// Clears the static glyph layout cache.
-  static void clearCache() => _glyphCache.clear();
+  /// Clears the static glyph layout cache and disposes cached [TextPainter]s.
+  static void clearCache() {
+    for (final run in _glyphCache.values) {
+      for (final painter in run.painters) {
+        painter.dispose();
+      }
+    }
+    _glyphCache.clear();
+  }
 
   static _CachedCurvedGlyphRun _resolveGlyphRun(
     String text,
     TextStyle style,
     TextDirection textDirection,
   ) {
+    final currentEpoch = SystemFontCache.epoch;
+    if (_glyphCacheFontEpoch != currentEpoch) {
+      clearCache();
+      _glyphCacheFontEpoch = currentEpoch;
+    }
     final rawSpacing = style.letterSpacing ?? 0.0;
     final spacing = rawSpacing.isFinite ? rawSpacing : 0.0;
     final styleWithoutSpacing = rawSpacing == 0.0
@@ -138,7 +154,12 @@ final class CurvedTextPainter extends CustomPainter {
       totalTextWidth: totalTextWidth,
     );
     if (_glyphCache.length >= _maxGlyphCacheEntries) {
-      _glyphCache.remove(_glyphCache.keys.first);
+      final evicted = _glyphCache.remove(_glyphCache.keys.first);
+      if (evicted != null) {
+        for (final painter in evicted.painters) {
+          painter.dispose();
+        }
+      }
     }
     _glyphCache[key] = created;
     return created;
@@ -166,6 +187,7 @@ final class CurvedTextPainter extends CustomPainter {
     required this.style,
     this.startOffset = 0.0,
     this.centerText = true,
+    super.repaint,
   });
 
   @override

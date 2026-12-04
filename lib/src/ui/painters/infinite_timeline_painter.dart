@@ -10,6 +10,7 @@ import '../../core/garden/field_journal_entry.dart';
 import '../../core/garden/garden_profile.dart';
 import '../../services/ephemeris_service.dart';
 import '../theme/goethean_palette.dart';
+import '../theme/system_font_cache.dart';
 
 /// CustomPainter for rendering an interactive infinite timeline of celestial and weather events.
 final class InfiniteTimelinePainter extends CustomPainter {
@@ -20,8 +21,22 @@ final class InfiniteTimelinePainter extends CustomPainter {
   static final LinkedHashMap<int, String> _dayLabelCache = LinkedHashMap();
 
   static const int _maxTextPainterCacheEntries = 384;
+  static int _textCacheFontEpoch = -1;
   static final LinkedHashMap<(String, TextStyle, int?), TextPainter>
   _textPainterCache = LinkedHashMap();
+
+  /// Number of cached [TextPainter] instances currently stored in memory.
+  @visibleForTesting
+  static int get cachedTextPainterCount => _textPainterCache.length;
+
+  /// Clears cached [TextPainter] instances and disposes their paragraphs.
+  @visibleForTesting
+  static void clearTextPainterCache() {
+    for (final painter in _textPainterCache.values) {
+      painter.dispose();
+    }
+    _textPainterCache.clear();
+  }
 
   static const List<String> _hourLabelStrings = <String>[
     '00:00',
@@ -251,22 +266,27 @@ final class InfiniteTimelinePainter extends CustomPainter {
     TextStyle style, {
     int? maxLines,
   }) {
+    final currentEpoch = SystemFontCache.epoch;
+    if (_textCacheFontEpoch != currentEpoch) {
+      clearTextPainterCache();
+      _textCacheFontEpoch = currentEpoch;
+    }
     final key = (text, style, maxLines);
     final existing = _textPainterCache.remove(key);
     if (existing != null) {
       _textPainterCache[key] = existing;
       return existing;
     }
-    final tp = TextPainter(
+    final textPainter = TextPainter(
       text: TextSpan(text: text, style: style),
       maxLines: maxLines,
       textDirection: ui.TextDirection.ltr,
     )..layout();
     if (_textPainterCache.length >= _maxTextPainterCacheEntries) {
-      _textPainterCache.remove(_textPainterCache.keys.first);
+      _textPainterCache.remove(_textPainterCache.keys.first)?.dispose();
     }
-    _textPainterCache[key] = tp;
-    return tp;
+    _textPainterCache[key] = textPainter;
+    return textPainter;
   }
 
   static bool _isWeatherSortedAscending(List<WeatherDataPoint> data) {
@@ -448,6 +468,7 @@ final class InfiniteTimelinePainter extends CustomPainter {
     this.fruitImage,
     this.noneImage,
     this.grayDayImage,
+    super.repaint,
   }) : _intervalsFingerprint = _computeIntervalsFingerprint(intervals),
        _weatherFingerprint = _computeListFingerprint(weatherData),
        _journalFingerprint = _computeListFingerprint(journalEntries),

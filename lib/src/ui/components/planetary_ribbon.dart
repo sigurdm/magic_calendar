@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../core/dornach_boundaries.dart';
 import '../../services/ephemeris_service.dart';
 import '../theme/goethean_palette.dart';
+import '../theme/system_font_cache.dart';
 import 'organic_vessel_container.dart';
 
 /// Widget displaying planetary positions across the zodiac ribbon.
@@ -126,6 +127,7 @@ final class _PlanetaryRibbonState extends State<PlanetaryRibbon> {
                         painter: RibbonPainter(
                           planets: data.planets,
                           centerLongitude: data.centerLongitude,
+                          repaint: SystemFontCache.repaintListenable,
                         ),
                       );
                     },
@@ -152,11 +154,24 @@ final class RibbonPainter extends CustomPainter {
   /// Whether to use the Goethean nature palette for zodiac elements.
   final bool warmPalette;
 
+  static int _zodiacCacheFontEpoch = -1;
   static final Map<(String, bool, bool), TextPainter> _zodiacPainterCache = {};
-  static final Map<(String, bool), TextPainter> _planetSymbolPainterCache = {};
   static final Map<Color, Paint> _planetHaloPaintCache = {};
   static final Map<Color, Paint> _planetFillPaintCache = {};
   static final Map<(Color, double), Paint> _flatBandPaintCache = {};
+
+  /// Number of cached zodiac label [TextPainter]s currently stored in memory.
+  @visibleForTesting
+  static int get cachedZodiacPainterCount => _zodiacPainterCache.length;
+
+  /// Clears cached zodiac label [TextPainter]s and disposes their paragraphs.
+  @visibleForTesting
+  static void clearTextCaches() {
+    for (final painter in _zodiacPainterCache.values) {
+      painter.dispose();
+    }
+    _zodiacPainterCache.clear();
+  }
 
   static final Paint _eclipticWavePaint = Paint()
     ..color = GoetheanPalette.aspectGold.withValues(alpha: 0.26)
@@ -171,14 +186,123 @@ final class RibbonPainter extends CustomPainter {
     ..color = Colors.white12
     ..strokeWidth = 1.0;
 
+  static final Paint _symbolShadowStrokePaint = Paint()
+    ..color = const Color(0x99140F0A)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.9
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+
+  static final Paint _symbolShadowFillPaint = Paint()
+    ..color = const Color(0x99140F0A)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _symbolWarmStrokePaint = Paint()
+    ..color = const Color(0xFFF6ECD8)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.45
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+
+  static final Paint _symbolWarmFillPaint = Paint()
+    ..color = const Color(0xFFF6ECD8)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _symbolWhiteStrokePaint = Paint()
+    ..color = Colors.white
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.45
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+
+  static final Paint _symbolWhiteFillPaint = Paint()
+    ..color = Colors.white
+    ..style = PaintingStyle.fill;
+
+  // Pre-built vector astronomical glyphs centered around (0, 0) in a ~11x11 px
+  // coordinate box so planetary symbols render identically and immediately on
+  // all platforms (including Flutter Web without external symbol fonts).
+  static final Path _sunStrokePath = Path()
+    ..addOval(Rect.fromCircle(center: Offset.zero, radius: 4.8));
+
+  static final Path _sunFillPath = Path()
+    ..addOval(Rect.fromCircle(center: Offset.zero, radius: 1.5));
+
+  // Waxing crescent (☽): outer circle centered at (-2.0, 0) r=5.2 through
+  // horns (-4.0, ±4.8) and outer belly (+3.2, 0); inner semicircle centered
+  // at (-4.0, 0) r=4.8 through inner belly (+0.8, 0).
+  static final Path _moonFillPath = Path()
+    ..moveTo(-4.0, -4.8)
+    ..arcToPoint(
+      const Offset(-4.0, 4.8),
+      radius: const Radius.circular(5.2),
+      largeArc: true,
+      clockwise: true,
+    )
+    ..arcToPoint(
+      const Offset(-4.0, -4.8),
+      radius: const Radius.circular(4.8),
+      largeArc: false,
+      clockwise: false,
+    )
+    ..close();
+
+  static final Path _mercuryStrokePath = Path()
+    ..addArc(
+      Rect.fromCircle(center: const Offset(0, -6.1), radius: 2.8),
+      0.12 * math.pi,
+      0.76 * math.pi,
+    )
+    ..addOval(Rect.fromCircle(center: const Offset(0, -0.5), radius: 2.8))
+    ..moveTo(0, 2.3)
+    ..lineTo(0, 5.9)
+    ..moveTo(-2.5, 4.1)
+    ..lineTo(2.5, 4.1);
+
+  static final Path _venusStrokePath = Path()
+    ..addOval(Rect.fromCircle(center: const Offset(0, -1.9), radius: 3.3))
+    ..moveTo(0, 1.4)
+    ..lineTo(0, 5.8)
+    ..moveTo(-2.7, 3.7)
+    ..lineTo(2.7, 3.7);
+
+  static final Path _marsStrokePath = Path()
+    ..addOval(Rect.fromCircle(center: const Offset(-1.3, 1.4), radius: 3.3))
+    ..moveTo(1.03, -0.93)
+    ..lineTo(4.6, -4.5)
+    ..moveTo(1.7, -4.5)
+    ..lineTo(4.6, -4.5)
+    ..lineTo(4.6, -1.6);
+
+  static final Path _jupiterStrokePath = Path()
+    ..moveTo(-3.9, -2.5)
+    ..cubicTo(-3.7, -5.6, -0.3, -5.6, -0.3, -2.5)
+    ..cubicTo(-0.3, -0.3, -2.5, 0.9, -4.3, 1.6)
+    ..lineTo(4.4, 1.6)
+    ..moveTo(2.0, -4.4)
+    ..lineTo(2.0, 5.6);
+
+  static final Path _saturnStrokePath = Path()
+    ..moveTo(-4.3, -3.5)
+    ..lineTo(-0.2, -3.5)
+    ..moveTo(-2.2, -5.6)
+    ..lineTo(-2.2, 4.2)
+    ..moveTo(-2.2, -0.2)
+    ..cubicTo(-0.3, -2.3, 2.7, -1.6, 2.3, 1.0)
+    ..cubicTo(1.9, 3.1, 0.7, 4.8, 2.3, 5.4)
+    ..cubicTo(3.1, 5.7, 3.9, 5.2, 4.3, 4.4);
+
+  static final Path _unknownPlanetFillPath = Path()
+    ..addOval(Rect.fromCircle(center: Offset.zero, radius: 2.0));
+
   static const Map<String, double> _planetYOffsets = {
+    'Moon': -9.0,
+    'Venus': -6.0,
+    'Jupiter': -3.0,
     'Sun': 0.0,
-    'Moon': -15.0,
-    'Mercury': 15.0,
-    'Venus': -10.0,
-    'Mars': 10.0,
-    'Jupiter': -5.0,
-    'Saturn': 5.0,
+    'Saturn': 3.0,
+    'Mars': 6.0,
+    'Mercury': 9.0,
   };
 
   /// Creates a [RibbonPainter].
@@ -187,6 +311,7 @@ final class RibbonPainter extends CustomPainter {
     required this.centerLongitude,
     this.organicFlow = true,
     this.warmPalette = true,
+    super.repaint,
   });
 
   static TextPainter _getZodiacPainter(
@@ -194,11 +319,16 @@ final class RibbonPainter extends CustomPainter {
     bool warmOrOrganic,
     bool organicFlow,
   ) {
+    final currentEpoch = SystemFontCache.epoch;
+    if (_zodiacCacheFontEpoch != currentEpoch) {
+      clearTextCaches();
+      _zodiacCacheFontEpoch = currentEpoch;
+    }
     final key = (label, warmOrOrganic, organicFlow);
     if (_zodiacPainterCache[key] case final cached?) {
       return cached;
     }
-    final tp = TextPainter(
+    final textPainter = TextPainter(
       text: TextSpan(
         text: label,
         style: TextStyle(
@@ -213,35 +343,62 @@ final class RibbonPainter extends CustomPainter {
       ),
       textDirection: ui.TextDirection.ltr,
     )..layout();
-    _zodiacPainterCache[key] = tp;
-    return tp;
+    _zodiacPainterCache[key] = textPainter;
+    return textPainter;
   }
 
-  static TextPainter _getPlanetSymbolPainter(
-    String symbol,
-    bool warmOrOrganic,
-  ) {
-    final key = (symbol, warmOrOrganic);
-    if (_planetSymbolPainterCache[key] case final cached?) {
-      return cached;
+  /// Paints the classical astronomical glyph for [planetName] centered at [center].
+  @visibleForTesting
+  static void paintPlanetGlyph(
+    Canvas canvas,
+    String planetName,
+    Offset center, {
+    required bool warmOrOrganic,
+    double scale = 1.0,
+  }) {
+    final strokePaint = warmOrOrganic
+        ? _symbolWarmStrokePaint
+        : _symbolWhiteStrokePaint;
+    final fillPaint = warmOrOrganic
+        ? _symbolWarmFillPaint
+        : _symbolWhiteFillPaint;
+
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    if (scale != 1.0) {
+      canvas.scale(scale, scale);
     }
-    final tp = TextPainter(
-      text: TextSpan(
-        text: symbol,
-        style: TextStyle(
-          color: warmOrOrganic ? const Color(0xFFF6ECD8) : Colors.white,
-          fontSize: 16,
-          fontFamilyFallback: const [
-            'DejaVu Sans',
-            'Symbola',
-            'Noto Sans Symbols',
-          ],
-        ),
-      ),
-      textDirection: ui.TextDirection.ltr,
-    )..layout();
-    _planetSymbolPainterCache[key] = tp;
-    return tp;
+
+    switch (planetName) {
+      case 'Sun':
+        canvas.drawPath(_sunStrokePath, _symbolShadowStrokePaint);
+        canvas.drawPath(_sunFillPath, _symbolShadowFillPaint);
+        canvas.drawPath(_sunStrokePath, strokePaint);
+        canvas.drawPath(_sunFillPath, fillPaint);
+      case 'Moon':
+        canvas.drawPath(_moonFillPath, _symbolShadowStrokePaint);
+        canvas.drawPath(_moonFillPath, fillPaint);
+      case 'Mercury':
+        canvas.drawPath(_mercuryStrokePath, _symbolShadowStrokePaint);
+        canvas.drawPath(_mercuryStrokePath, strokePaint);
+      case 'Venus':
+        canvas.drawPath(_venusStrokePath, _symbolShadowStrokePaint);
+        canvas.drawPath(_venusStrokePath, strokePaint);
+      case 'Mars':
+        canvas.drawPath(_marsStrokePath, _symbolShadowStrokePaint);
+        canvas.drawPath(_marsStrokePath, strokePaint);
+      case 'Jupiter':
+        canvas.drawPath(_jupiterStrokePath, _symbolShadowStrokePaint);
+        canvas.drawPath(_jupiterStrokePath, strokePaint);
+      case 'Saturn':
+        canvas.drawPath(_saturnStrokePath, _symbolShadowStrokePaint);
+        canvas.drawPath(_saturnStrokePath, strokePaint);
+      default:
+        canvas.drawPath(_unknownPlanetFillPath, _symbolShadowStrokePaint);
+        canvas.drawPath(_unknownPlanetFillPath, fillPaint);
+    }
+
+    canvas.restore();
   }
 
   @override
@@ -338,7 +495,7 @@ final class RibbonPainter extends CustomPainter {
           labelX += size.width;
         }
 
-        textPainter.paint(canvas, Offset(labelX, size.height - 15));
+        textPainter.paint(canvas, Offset(labelX, size.height - 13.5));
       }
     }
 
@@ -357,6 +514,18 @@ final class RibbonPainter extends CustomPainter {
       canvas.drawPath(eclipticPath, _eclipticWavePaint);
     }
 
+    final double heightScale = (size.height / 64.0).clamp(0.65, 1.25);
+    final double glyphScale = (size.height / 64.0).clamp(0.72, 1.15);
+    final double baseY = size.height * 0.52;
+    final double orbRadius = (organicFlow ? 4.2 : 3.8) * heightScale;
+    final double haloRadius = 8.2 * heightScale;
+    final double symbolGap = 13.5 * heightScale;
+    final double minOrbY = math.min(orbRadius + 2.0, size.height * 0.5);
+    final double maxOrbY = math.max(minOrbY, size.height - 15.0);
+    final double minSymbolY = math.min(6.5 * glyphScale, size.height * 0.5);
+    final double maxSymbolY = math.max(minSymbolY, size.height - 18.0);
+    final bool canMirrorSeam = size.width >= 24.0;
+
     for (final planet in planets) {
       if (!planet.longitude.isFinite) {
         continue;
@@ -367,29 +536,44 @@ final class RibbonPainter extends CustomPainter {
         continue;
       }
 
-      final yOffset = _planetYOffsets[planet.name] ?? 0.0;
-      final y = size.height / 2 + yOffset;
+      final yOffset = (_planetYOffsets[planet.name] ?? 0.0) * heightScale;
+      final y = (baseY + yOffset).clamp(minOrbY, maxOrbY);
+      final symbolY = (y - symbolGap).clamp(minSymbolY, maxSymbolY);
       final pColor = _getPlanetColor(planet.name);
 
-      if (organicFlow) {
-        // Soft watercolor halo around each planet orb
-        final haloPaint = _planetHaloPaintCache[pColor] ??= (Paint()
-          ..color = pColor.withValues(alpha: 0.35)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.0));
-        canvas.drawCircle(Offset(x, y), 8.5, haloPaint);
+      void paintMarkerAt(double drawX) {
+        if (organicFlow) {
+          // Soft watercolor halo around each planet orb
+          final haloPaint = _planetHaloPaintCache[pColor] ??= (Paint()
+            ..color = pColor.withValues(alpha: 0.35)
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.0));
+          canvas.drawCircle(Offset(drawX, y), haloRadius, haloPaint);
+        }
+
+        final fillPaint = _planetFillPaintCache[pColor] ??= (Paint()
+          ..color = pColor
+          ..style = PaintingStyle.fill);
+
+        canvas.drawCircle(Offset(drawX, y), orbRadius, fillPaint);
+
+        paintPlanetGlyph(
+          canvas,
+          planet.name,
+          Offset(drawX, symbolY),
+          warmOrOrganic: warmOrOrganic,
+          scale: glyphScale,
+        );
       }
 
-      final fillPaint = _planetFillPaintCache[pColor] ??= (Paint()
-        ..color = pColor
-        ..style = PaintingStyle.fill);
-
-      canvas.drawCircle(Offset(x, y), organicFlow ? 4.5 : 4.0, fillPaint);
-
-      final textPainter = _getPlanetSymbolPainter(
-        _getPlanetSymbol(planet.name),
-        warmOrOrganic,
-      );
-      textPainter.paint(canvas, Offset(x - textPainter.width / 2, y - 22));
+      paintMarkerAt(x);
+      // Mirror planets near the 0°/360° seam so glyphs never clip mid-stroke.
+      if (canMirrorSeam) {
+        if (x < 12.0) {
+          paintMarkerAt(x + size.width);
+        } else if (x > size.width - 12.0) {
+          paintMarkerAt(x - size.width);
+        }
+      }
     }
 
     canvas.drawLine(
@@ -446,27 +630,6 @@ final class RibbonPainter extends CustomPainter {
         return const Color(0xFFA1887F);
       default:
         return Colors.white;
-    }
-  }
-
-  String _getPlanetSymbol(String name) {
-    switch (name) {
-      case 'Sun':
-        return '☉';
-      case 'Moon':
-        return '☽';
-      case 'Mercury':
-        return '☿';
-      case 'Venus':
-        return '♀';
-      case 'Mars':
-        return '♂';
-      case 'Jupiter':
-        return '♃';
-      case 'Saturn':
-        return '♄';
-      default:
-        return '•';
     }
   }
 

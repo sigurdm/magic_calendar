@@ -13,6 +13,7 @@ import '../../services/ephemeris_service.dart';
 import '../../services/weather_service.dart';
 import '../painters/infinite_timeline_painter.dart';
 import '../theme/goethean_palette.dart';
+import '../theme/system_font_cache.dart';
 
 /// Controller for programmatic interaction with [TimeScrollView].
 final class TimeScrollController {
@@ -444,6 +445,7 @@ final class _TimeScrollViewState extends State<TimeScrollView>
       fruitImage: _fruitImage,
       noneImage: _noneImage,
       grayDayImage: _grayDayImage,
+      repaint: SystemFontCache.repaintListenable,
     );
   }
 
