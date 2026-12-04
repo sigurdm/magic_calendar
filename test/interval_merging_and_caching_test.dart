@@ -36,6 +36,33 @@ void main() async {
       expect(intervals.length, greaterThanOrEqualTo(2));
       expect(intervals.first.quality, isNot(equals(intervals.last.quality)));
     });
+
+    test(
+      'getIntervalsChunked matches synchronous getIntervals identically',
+      () async {
+        final syncService = AstronomiaEphemerisService();
+        final asyncService = AstronomiaEphemerisService();
+        final start = DateTime.utc(2026, 4, 22, 0, 0);
+        final end = DateTime.utc(2026, 4, 30, 0, 0);
+
+        final syncIntervals = syncService.getIntervals(start, end);
+        final chunkedIntervals = await asyncService.getIntervalsChunked(
+          start,
+          end,
+          chunkBudgetMs: 1,
+        );
+
+        expect(chunkedIntervals.length, syncIntervals.length);
+        for (int i = 0; i < syncIntervals.length; i++) {
+          expect(chunkedIntervals[i].start, syncIntervals[i].start);
+          expect(chunkedIntervals[i].end, syncIntervals[i].end);
+          expect(chunkedIntervals[i].quality, syncIntervals[i].quality);
+          expect(chunkedIntervals[i].isGrayDay, syncIntervals[i].isGrayDay);
+          expect(chunkedIntervals[i].isSpecial, syncIntervals[i].isSpecial);
+          expect(chunkedIntervals[i].message, syncIntervals[i].message);
+        }
+      },
+    );
   });
 
   group('Precaching and Scroll Threshold Discovery', () {

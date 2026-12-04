@@ -34,14 +34,14 @@ final class PlanetaryRibbon extends StatefulWidget {
 
 final class _PlanetaryRibbonState extends State<PlanetaryRibbon> {
   int? _lastBucket;
-  List<PlanetInfo> _planets = const [];
-  double _centerLongitude = 0.0;
+  final ValueNotifier<({List<PlanetInfo> planets, double centerLongitude})>
+  _ribbonState = ValueNotifier((planets: const [], centerLongitude: 0.0));
 
   @override
   void initState() {
     super.initState();
     widget.timeNotifier.addListener(_onTimeChanged);
-    _computeForTime(widget.timeNotifier.value, notify: false);
+    _computeForTime(widget.timeNotifier.value);
   }
 
   @override
@@ -54,30 +54,31 @@ final class _PlanetaryRibbonState extends State<PlanetaryRibbon> {
     if (oldWidget.ephemeris != widget.ephemeris ||
         oldWidget.timeNotifier != widget.timeNotifier) {
       _lastBucket = null;
-      _computeForTime(widget.timeNotifier.value, notify: false);
+      _computeForTime(widget.timeNotifier.value);
     }
   }
 
   @override
   void dispose() {
     widget.timeNotifier.removeListener(_onTimeChanged);
+    _ribbonState.dispose();
     super.dispose();
   }
 
   void _onTimeChanged() {
-    _computeForTime(widget.timeNotifier.value, notify: true);
+    _computeForTime(widget.timeNotifier.value);
   }
 
-  void _computeForTime(DateTime time, {required bool notify}) {
-    // Quantize to 5-minute buckets so sub-pixel pan deltas do not
-    // recompute planetary positions or rebuild/repaint the 12 zodiac bands.
-    final bucket = time.millisecondsSinceEpoch ~/ 300000;
-    if (_lastBucket == bucket && _planets.isNotEmpty) {
+  void _computeForTime(DateTime time) {
+    // Quantize to 30-minute buckets (Moon moves ~0.27° = <1px in 30 min) so
+    // live timeline scrubbing doesn't hammer Sweph or repaint on every frame.
+    final bucket = time.millisecondsSinceEpoch ~/ 1800000;
+    if (_lastBucket == bucket && _ribbonState.value.planets.isNotEmpty) {
       return;
     }
     _lastBucket = bucket;
     final quantizedTime = DateTime.fromMillisecondsSinceEpoch(
-      bucket * 300000,
+      bucket * 1800000,
       isUtc: time.isUtc,
     );
     final planets = widget.ephemeris.getPlanets(quantizedTime);
@@ -89,15 +90,10 @@ final class _PlanetaryRibbonState extends State<PlanetaryRibbon> {
       }
     }
     final quantizedCenterLon = (moonLon * 20.0).round() / 20.0;
-    if (notify && mounted) {
-      setState(() {
-        _planets = planets;
-        _centerLongitude = quantizedCenterLon;
-      });
-    } else {
-      _planets = planets;
-      _centerLongitude = quantizedCenterLon;
-    }
+    _ribbonState.value = (
+      planets: planets,
+      centerLongitude: quantizedCenterLon,
+    );
   }
 
   @override
@@ -113,14 +109,27 @@ final class _PlanetaryRibbonState extends State<PlanetaryRibbon> {
           padding: const EdgeInsets.all(4),
           accentColor: GoetheanPalette.aspectGold,
           seed: 4.2,
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: CustomPaint(
-              size: Size(double.infinity, safeHeight),
-              painter: RibbonPainter(
-                planets: _planets,
-                centerLongitude: _centerLongitude,
-              ),
+          // Keep the dynamic ribbon in its own inner RepaintBoundary so
+          // updating planetary positions never repaints the outer vessel blurs.
+          child: RepaintBoundary(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child:
+                  ValueListenableBuilder<
+                    ({List<PlanetInfo> planets, double centerLongitude})
+                  >(
+                    valueListenable: _ribbonState,
+                    builder: (context, data, _) {
+                      return CustomPaint(
+                        isComplex: true,
+                        size: Size(double.infinity, safeHeight),
+                        painter: RibbonPainter(
+                          planets: data.planets,
+                          centerLongitude: data.centerLongitude,
+                        ),
+                      );
+                    },
+                  ),
             ),
           ),
         ),

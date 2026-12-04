@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -97,6 +99,7 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
 
   late final ValueNotifier<DateTime> _selectedDateNotifier;
   late final ValueNotifier<DateTime> _cardDateNotifier;
+  late final ValueNotifier<DateTime> _weekAheadDateNotifier;
   late final ValueNotifier<DateTime> _diaryDateNotifier = ValueNotifier(
     DateTime(
       _selectedDateNotifier.value.year,
@@ -131,10 +134,20 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
   int _weatherRequestId = 0;
   int _climateRequestId = 0;
   bool _syncingLocation = false;
+  Timer? _scrubSyncTimer;
+  DateTime? _lastScrubSyncAt;
+  DateTime? _pendingScrubTime;
 
   _CalendarWorkspaceMode _workspaceMode = _CalendarWorkspaceMode.inspectTime;
   TaskActionType? _plannerInitialAction;
   VegetableEntry? _plannerInitialCrop;
+
+  static DateTime _sixHourBucket(DateTime time) {
+    final slot = (time.hour ~/ 6) * 6;
+    return time.isUtc
+        ? DateTime.utc(time.year, time.month, time.day, slot)
+        : DateTime(time.year, time.month, time.day, slot);
+  }
 
   @override
   void initState() {
@@ -142,6 +155,7 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
     final initialTime = DateTime.now();
     _selectedDateNotifier = ValueNotifier(initialTime);
     _cardDateNotifier = ValueNotifier(initialTime);
+    _weekAheadDateNotifier = ValueNotifier(_sixHourBucket(initialTime));
     _diaryDateNotifier.value = DateTime(
       initialTime.year,
       initialTime.month,
@@ -378,9 +392,47 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
   ///
   /// Deliberately does not call back into the timeline: it is already showing
   /// the chosen instant, and scrolling it again would fight the user's drag.
+  ///
+  /// During live scrubbing (`immediate == false`), heavy downstream card
+  /// updates (Psaligrafi shaders, ephemeris evaluation, recommendations, and
+  /// week-ahead lookahead) are throttled to ~120 ms with a 75 ms trailing flush
+  /// so timeline dragging stays locked at 60/120 fps on Flutter Web.
   void _onTimeSelected(DateTime time, {bool immediate = false}) {
     _selectedDateNotifier.value = time;
 
+    if (immediate) {
+      _scrubSyncTimer?.cancel();
+      _scrubSyncTimer = null;
+      _pendingScrubTime = null;
+      _lastScrubSyncAt = DateTime.now();
+      _applySelectedTimeToCards(time, immediate: true);
+      return;
+    }
+
+    _pendingScrubTime = time;
+    final now = DateTime.now();
+    final lastSync = _lastScrubSyncAt;
+    if (lastSync == null || now.difference(lastSync).inMilliseconds >= 120) {
+      _scrubSyncTimer?.cancel();
+      _scrubSyncTimer = null;
+      _lastScrubSyncAt = now;
+      _pendingScrubTime = null;
+      _applySelectedTimeToCards(time, immediate: false);
+      return;
+    }
+
+    _scrubSyncTimer?.cancel();
+    _scrubSyncTimer = Timer(const Duration(milliseconds: 75), () {
+      _scrubSyncTimer = null;
+      final pending = _pendingScrubTime;
+      _pendingScrubTime = null;
+      if (!mounted || pending == null) return;
+      _lastScrubSyncAt = DateTime.now();
+      _applySelectedTimeToCards(pending, immediate: false);
+    });
+  }
+
+  void _applySelectedTimeToCards(DateTime time, {required bool immediate}) {
     final prevHourBucket =
         _cardDateNotifier.value.millisecondsSinceEpoch ~/ 3600000;
     final nextHourBucket = time.millisecondsSinceEpoch ~/ 3600000;
@@ -394,6 +446,11 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
     }
 
     _updateInfo(time, immediate: immediate);
+
+    final nextWeekAheadBucket = _sixHourBucket(time);
+    if (_weekAheadDateNotifier.value != nextWeekAheadBucket) {
+      _weekAheadDateNotifier.value = nextWeekAheadBucket;
+    }
 
     final prevDay = _diaryDateNotifier.value;
     if (immediate ||
@@ -597,6 +654,7 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
 
   @override
   void dispose() {
+    _scrubSyncTimer?.cancel();
     _latNotifier.removeListener(_onLocationChanged);
     _lonNotifier.removeListener(_onLocationChanged);
     _gardenController.removeListener(_onGardenProfileChanged);
@@ -605,6 +663,7 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
     }
     _selectedDateNotifier.dispose();
     _cardDateNotifier.dispose();
+    _weekAheadDateNotifier.dispose();
     _diaryDateNotifier.dispose();
     _infoNotifier.dispose();
     _elementColorNotifier.dispose();
@@ -761,16 +820,18 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            HomeHeader(
-                              latNotifier: _latNotifier,
-                              lonNotifier: _lonNotifier,
-                              selectedDateNotifier: _selectedDateNotifier,
-                              climateNotifier: _climateNotifier,
-                              gardenController: _gardenController,
-                              onNowPressed: () {
-                                _onDateJump(DateTime.now());
-                              },
-                              onDateSelected: _onDateJump,
+                            RepaintBoundary(
+                              child: HomeHeader(
+                                latNotifier: _latNotifier,
+                                lonNotifier: _lonNotifier,
+                                selectedDateNotifier: _selectedDateNotifier,
+                                climateNotifier: _climateNotifier,
+                                gardenController: _gardenController,
+                                onNowPressed: () {
+                                  _onDateJump(DateTime.now());
+                                },
+                                onDateSelected: _onDateJump,
+                              ),
                             ),
                             SizedBox(height: sectionSpacing),
                             RepaintBoundary(
@@ -882,9 +943,11 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
                             ),
                             const SizedBox(height: 20),
                           ],
-                          PlanetaryRibbon(
-                            timeNotifier: _selectedDateNotifier,
-                            ephemeris: widget.ephemeris,
+                          RepaintBoundary(
+                            child: PlanetaryRibbon(
+                              timeNotifier: _selectedDateNotifier,
+                              ephemeris: widget.ephemeris,
+                            ),
                           ),
                           SizedBox(height: sectionSpacing),
                           if (_workspaceMode ==
@@ -947,7 +1010,7 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
                           const SizedBox(height: 20),
                           RepaintBoundary(
                             child: ValueListenableBuilder<DateTime>(
-                              valueListenable: _cardDateNotifier,
+                              valueListenable: _weekAheadDateNotifier,
                               builder: (context, selectedTime, _) {
                                 return WeekAheadCard(
                                   selectedDate: selectedTime,

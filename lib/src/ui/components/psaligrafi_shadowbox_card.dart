@@ -543,22 +543,26 @@ final class _PsaligrafiShadowboxCardState
             child: Stack(
               fit: StackFit.expand,
               children: [
-                CustomPaint(
-                  size: size,
-                  painter: _PsaligrafiPainter(
-                    geometry: geometry,
-                    palette: palette,
-                    light: light,
-                    layerShaders: _layerShaders,
-                    watercolorShader: _watercolorShader,
-                    artworkImage:
-                        widget.artworkLayout == PsaligrafiArtworkLayout.none
-                        ? null
-                        : _artworkImage,
-                    artworkLayout: widget.artworkLayout,
-                    artworkRect: artworkRect,
-                    artworkSpec: artSpec,
-                    useSplitLayout: useSplitLayout,
+                RepaintBoundary(
+                  child: CustomPaint(
+                    isComplex: true,
+                    willChange: false,
+                    size: size,
+                    painter: _PsaligrafiPainter(
+                      geometry: geometry,
+                      palette: palette,
+                      light: light,
+                      layerShaders: _layerShaders,
+                      watercolorShader: _watercolorShader,
+                      artworkImage:
+                          widget.artworkLayout == PsaligrafiArtworkLayout.none
+                          ? null
+                          : _artworkImage,
+                      artworkLayout: widget.artworkLayout,
+                      artworkRect: artworkRect,
+                      artworkSpec: artSpec,
+                      useSplitLayout: useSplitLayout,
+                    ),
                   ),
                 ),
                 // Editorial typography inside the recessed cream paper stage.
@@ -974,28 +978,79 @@ final class _PsaligrafiLightState {
 
 /// Geometry of a single hand-cut cotton cardstock layer.
 final class _PaperSheetLayer {
-  /// Outer rounded rectangle minus this layer's stepped inner aperture.
-  final Path framePath;
+  /// Unified `PathFillType.nonZero` silhouette (`outerShadowRect` CW +
+  /// `apertureRRect` CCW + `botanicalPath` CW). Lets each sheet and its cast
+  /// shadow render in a single `drawPath` call with zero `saveLayer` FBOs and
+  /// zero `Path.combine` boolean overhead.
+  final Path unifiedPath;
 
   /// Botanical silhouettes cut integrally from this sheet, extending inward
   /// from the aperture rim.
   final Path botanicalPath;
 
-  /// The inner aperture rectangle of this layer.
-  final Rect apertureRect;
+  /// The inner aperture rounded rectangle of this layer, used to clip deeper
+  /// layers so hidden pixels are never shaded.
+  final RRect apertureRRect;
+
+  /// Slightly inflated aperture rounded rectangle (`+1.5px`) for AA-safe
+  /// clipping of the layer immediately underneath this sheet.
+  final RRect clipRRect;
 
   const _PaperSheetLayer({
-    required this.framePath,
+    required this.unifiedPath,
     required this.botanicalPath,
-    required this.apertureRect,
+    required this.apertureRRect,
+    required this.clipRRect,
   });
+}
+
+/// Appends [rrect] in counter-clockwise winding order so combining it with a
+/// clockwise enclosing rect under [PathFillType.nonZero] punches a clean hole
+/// without invoking Skia's CPU `Path.combine` boolean engine.
+void _addCounterClockwiseRRect(Path path, RRect rrect) {
+  final l = rrect.left;
+  final t = rrect.top;
+  final r = rrect.right;
+  final b = rrect.bottom;
+  final rx = rrect.tlRadiusX.clamp(0.0, (r - l) * 0.5);
+  final ry = rrect.tlRadiusY.clamp(0.0, (b - t) * 0.5);
+
+  path.moveTo(r - rx, t);
+  path.lineTo(l + rx, t);
+  path.arcTo(
+    Rect.fromLTRB(l, t, l + rx * 2, t + ry * 2),
+    -math.pi / 2,
+    -math.pi / 2,
+    false,
+  );
+  path.lineTo(l, b - ry);
+  path.arcTo(
+    Rect.fromLTRB(l, b - ry * 2, l + rx * 2, b),
+    math.pi,
+    -math.pi / 2,
+    false,
+  );
+  path.lineTo(r - rx, b);
+  path.arcTo(
+    Rect.fromLTRB(r - rx * 2, b - ry * 2, r, b),
+    math.pi / 2,
+    -math.pi / 2,
+    false,
+  );
+  path.lineTo(r, t + ry);
+  path.arcTo(
+    Rect.fromLTRB(r - rx * 2, t, r, t + ry * 2),
+    0.0,
+    -math.pi / 2,
+    false,
+  );
+  path.close();
 }
 
 /// Precomputed adaptive multi-layer shadowbox geometry.
 final class _PsaligrafiGeometry {
   final Size size;
   final RRect outerRRect;
-  final Path outerPath;
   final List<_PaperSheetLayer> sheets; // 0 outermost .. 4 innermost
   final Rect innerStageRect;
   final Rect safeTextRect;
@@ -1003,7 +1058,6 @@ final class _PsaligrafiGeometry {
   const _PsaligrafiGeometry({
     required this.size,
     required this.outerRRect,
-    required this.outerPath,
     required this.sheets,
     required this.innerStageRect,
     required this.safeTextRect,
@@ -1021,7 +1075,10 @@ final class _PsaligrafiGeometry {
       Offset.zero & size,
       Radius.circular(outerRadius),
     );
-    final outerPath = Path()..addRRect(outerRRect);
+    // Inflate outer rect past max low-angle shadow offset so shifted cast
+    // shadows never pull inside the outer aperture rim; the canvas clips
+    // everything cleanly to outerRRect.
+    final outerShadowRect = (Offset.zero & size).inflate(36.0);
 
     // Responsive physical margin & step thickness: stays crisp and uniform
     // across phone, tablet, and desktop widths without aspect distortion.
@@ -1032,7 +1089,7 @@ final class _PsaligrafiGeometry {
     final stepY = ui.lerpDouble(7.6, 8.6, wideT)!;
 
     final apertureRects = <Rect>[];
-    final framePaths = <Path>[];
+    final apertureRRects = <RRect>[];
 
     for (int k = 0; k < 5; k++) {
       final insetX = baseMarginX + k * stepX;
@@ -1050,15 +1107,7 @@ final class _PsaligrafiGeometry {
         16.0,
         maxRad,
       );
-      final aperturePath = Path()
-        ..addRRect(RRect.fromRectAndRadius(rect, Radius.circular(rad)));
-
-      final framePath = Path.combine(
-        PathOperation.difference,
-        outerPath,
-        aperturePath,
-      );
-      framePaths.add(framePath);
+      apertureRRects.add(RRect.fromRectAndRadius(rect, Radius.circular(rad)));
     }
 
     final innerStageRect = apertureRects.last;
@@ -1082,20 +1131,24 @@ final class _PsaligrafiGeometry {
       isGrayDay: isGrayDay,
     );
 
-    final sheets = List<_PaperSheetLayer>.generate(
-      5,
-      (k) => _PaperSheetLayer(
-        framePath: framePaths[k],
+    final sheets = List<_PaperSheetLayer>.generate(5, (k) {
+      final apRRect = apertureRRects[k];
+      final unified = Path()
+        ..fillType = PathFillType.nonZero
+        ..addRect(outerShadowRect);
+      _addCounterClockwiseRRect(unified, apRRect);
+      unified.addPath(botanicalPaths[k], Offset.zero);
+      return _PaperSheetLayer(
+        unifiedPath: unified,
         botanicalPath: botanicalPaths[k],
-        apertureRect: apertureRects[k],
-      ),
-      growable: false,
-    );
+        apertureRRect: apRRect,
+        clipRRect: apRRect.inflate(1.5),
+      );
+    }, growable: false);
 
     return _PsaligrafiGeometry(
       size: size,
       outerRRect: outerRRect,
-      outerPath: outerPath,
       sheets: sheets,
       innerStageRect: innerStageRect,
       safeTextRect: safeTextRect,
@@ -1182,11 +1235,10 @@ final class _PsaligrafiPainter extends CustomPainter {
   }
 
   /// Casts the unified shadow of `caster` onto a deeper plane separated by [dz]
-  /// layers (`dz >= 1`). Uses a single `saveLayer` with `ImageFilter.blur` so
-  /// overlapping stems and frame borders never double-darken.
+  /// layers (`dz >= 1`). Uses single-path `MaskFilter.blur` on [caster.unifiedPath]
+  /// (or [caster.botanicalPath]) with zero offscreen `saveLayer` FBO allocations.
   void _drawCastShadow(
     Canvas canvas, {
-    required Rect bounds,
     required _PaperSheetLayer caster,
     required int dz,
     required double alpha,
@@ -1204,30 +1256,21 @@ final class _PsaligrafiPainter extends CustomPainter {
     final blur = (1.15 + dz * 0.84).clamp(1.1, 6.2);
 
     final shadowPaint = Paint()
-      ..color = palette.shadowBase
+      ..color = palette.shadowBase.withValues(alpha: alpha.clamp(0.0, 1.0))
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, blur)
       ..isAntiAlias = true;
 
-    final layerPaint = Paint()
-      ..color = Color.fromRGBO(255, 255, 255, alpha.clamp(0.0, 1.0))
-      ..imageFilter = ui.ImageFilter.blur(
-        sigmaX: blur,
-        sigmaY: blur,
-        tileMode: TileMode.decal,
-      );
-
-    canvas.saveLayer(bounds, layerPaint);
+    canvas.save();
     canvas.translate(dx, dy);
-    if (!botanicalsOnly) {
-      canvas.drawPath(caster.framePath, shadowPaint);
-    }
-    canvas.drawPath(caster.botanicalPath, shadowPaint);
+    canvas.drawPath(
+      botanicalsOnly ? caster.botanicalPath : caster.unifiedPath,
+      shadowPaint,
+    );
     canvas.restore();
   }
 
   @override
   void paint(Canvas canvas, Size size) {
-    final bounds = Offset.zero & size;
-
     // Soft grounding drop shadow behind the whole cotton-paper shadowbox.
     canvas.drawRRect(
       geometry.outerRRect.shift(Offset(-light.lx * 4.0, 6.0)),
@@ -1239,7 +1282,15 @@ final class _PsaligrafiPainter extends CustomPainter {
     canvas.save();
     canvas.clipRRect(geometry.outerRRect);
 
-    // 1. Paint the luminous warm cream cotton backplate (depth index 5).
+    final double shadowStrength = light.isDay ? 1.0 : 0.72;
+    const double stepPx = 6.2;
+
+    // 1. Paint the luminous warm cream cotton backplate + watercolor artwork +
+    //    backplate cast shadows, clipped strictly to Sheet 4's open aperture so
+    //    the outer 45% covered by sheets 4..0 is never shaded or blurred.
+    canvas.save();
+    canvas.clipRRect(geometry.sheets[4].clipRRect);
+
     final backplatePaint = _createPaperPaint(
       layerIndex: 5,
       baseColor: palette.backplate,
@@ -1247,48 +1298,54 @@ final class _PsaligrafiPainter extends CustomPainter {
       seed: palette.seedOffset + 5.7,
       size: size,
     );
-    canvas.drawRect(bounds, backplatePaint);
+    canvas.drawRect(geometry.sheets[4].clipRRect.outerRect, backplatePaint);
 
     // 1b. Stain the original hand-painted botanical watercolor illustration
     //     directly onto the cream cotton backplate so all 5 paper-cut layers
     //     and their shifting solar shadows fall physically over the painting!
     _drawWatercolorBackplateArt(canvas, size);
 
-    final double shadowStrength = light.isDay ? 1.0 : 0.72;
-    const double stepPx = 6.2;
-
-    // 2. Cast multi-depth shadows onto the backplate:
+    // 2. Cast shadows onto the backplate:
     //    - Sheet 4 (immediate rim above backplate) casts a crisp cavity shadow.
-    //    - Foreground botanical sheets (0..3) cast real shifting feathered
-    //      botanical shadows onto the bright cream stage!
+    //    - Foreground botanical sheets (1 & 0) cast real shifting feathered
+    //      botanical shadows onto the bright cream stage & watercolor plate.
     _drawCastShadow(
       canvas,
-      bounds: bounds,
       caster: geometry.sheets[4],
       dz: 1,
       alpha: 0.38 * shadowStrength,
       stepPx: stepPx,
       botanicalsOnly: false,
     );
-    for (int casterIdx = 3; casterIdx >= 0; casterIdx--) {
-      final dz = 5 - casterIdx;
-      final alpha =
-          (0.26 - (dz - 2) * 0.025).clamp(0.15, 0.27) * shadowStrength;
-      _drawCastShadow(
-        canvas,
-        bounds: bounds,
-        caster: geometry.sheets[casterIdx],
-        dz: dz,
-        alpha: alpha,
-        stepPx: stepPx * 1.10,
-        botanicalsOnly: true,
-      );
-    }
+    _drawCastShadow(
+      canvas,
+      caster: geometry.sheets[1],
+      dz: 4,
+      alpha: 0.21 * shadowStrength,
+      stepPx: stepPx * 1.08,
+      botanicalsOnly: true,
+    );
+    _drawCastShadow(
+      canvas,
+      caster: geometry.sheets[0],
+      dz: 5,
+      alpha: 0.22 * shadowStrength,
+      stepPx: stepPx * 1.10,
+      botanicalsOnly: true,
+    );
+    canvas.restore();
 
     // 3. Paint sheets from deepest (k = 4) up to outermost (k = 0).
+    //    Each recessed sheet k > 0 is clipped to sheet k - 1's aperture so only
+    //    its visible stepped ledge and botanicals invoke the cotton shader.
     for (int k = 4; k >= 0; k--) {
       final sheet = geometry.sheets[k];
       final baseColor = palette.sheets[k];
+
+      if (k > 0) {
+        canvas.save();
+        canvas.clipRRect(geometry.sheets[k - 1].clipRRect);
+      }
 
       // 3a. Crisp 1px sunlit cut-paper thickness edge (shifted toward light):
       //     Automatically highlights sun-facing leaf rims AND sun-facing inner
@@ -1303,8 +1360,7 @@ final class _PsaligrafiPainter extends CustomPainter {
         ..isAntiAlias = true;
       canvas.save();
       canvas.translate(light.lx * 1.15, light.ly * 1.15);
-      canvas.drawPath(sheet.framePath, edgePaint);
-      canvas.drawPath(sheet.botanicalPath, edgePaint);
+      canvas.drawPath(sheet.unifiedPath, edgePaint);
       canvas.restore();
 
       // 3b. Fill unified cotton-paper sheet (frame + integral botanical cuts).
@@ -1315,34 +1371,19 @@ final class _PsaligrafiPainter extends CustomPainter {
         seed: palette.seedOffset + k * 1.9,
         size: size,
       );
-      canvas.drawPath(sheet.framePath, paperPaint);
-      canvas.drawPath(sheet.botanicalPath, paperPaint);
+      canvas.drawPath(sheet.unifiedPath, paperPaint);
 
-      // 3c. Cast shadows from higher sheets (caster < k) onto sheet k before
-      //     sheet k - 1 is painted over it.
+      // 3c. Cast crisp immediate step shadow from sheet k - 1 onto sheet k.
       if (k > 0) {
-        // Immediate sheet above (dz = 1): crisp physical step shadow.
         _drawCastShadow(
           canvas,
-          bounds: bounds,
           caster: geometry.sheets[k - 1],
           dz: 1,
           alpha: 0.48 * shadowStrength,
           stepPx: stepPx,
           botanicalsOnly: false,
         );
-        // Second sheet above (dz = 2): soft deeper botanical penumbra.
-        if (k - 2 >= 0) {
-          _drawCastShadow(
-            canvas,
-            bounds: bounds,
-            caster: geometry.sheets[k - 2],
-            dz: 2,
-            alpha: 0.20 * shadowStrength,
-            stepPx: stepPx,
-            botanicalsOnly: true,
-          );
-        }
+        canvas.restore();
       }
     }
 

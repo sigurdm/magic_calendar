@@ -18,40 +18,37 @@ float hash(vec2 p) {
   return fract((p3.x + p3.y) * p3.z);
 }
 
-float noise(vec2 p) {
+// Analytical 2D value noise returning vec3(value, dVal/dx, dVal/dy) in a single
+// 4-corner hash lookup (eliminating finite-difference taps for 4x faster WebGL shading).
+vec3 noiseWithDeriv(vec2 p) {
   vec2 i = floor(p);
   vec2 f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
+  vec2 du = 6.0 * f * (1.0 - f);
 
-  float a = hash(i + vec2(0.0, 0.0));
+  float a = hash(i);
   float b = hash(i + vec2(1.0, 0.0));
   float c = hash(i + vec2(0.0, 1.0));
   float d = hash(i + vec2(1.0, 1.0));
 
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+  float k1 = b - a;
+  float k2 = c - a;
+  float k3 = a - b - c + d;
+
+  float val = a + k1 * u.x + k2 * u.y + k3 * u.x * u.y;
+  vec2 grad = du * vec2(k1 + k3 * u.y, k2 + k3 * u.x);
+  return vec3(val, grad);
 }
 
-float fbm(vec2 p) {
-  float v = 0.0;
-  float a = 0.5;
-  mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-  for (int i = 0; i < 3; ++i) {
-    v += a * noise(p);
-    p = rot * p * 2.07 + vec2(3.1, 7.4);
-    a *= 0.5;
-  }
-  return v;
-}
-
-// Evaluates isotropic cold-pressed cotton paper tooth in physical pixel space
-// (no axis-aligned streaking, identical crisp fiber scale at any width).
-float paperTooth(vec2 px, vec2 sheetOffset) {
-  mat2 r1 = mat2(0.866, 0.5, -0.5, 0.866);
-  mat2 r2 = mat2(0.5, -0.866, 0.866, 0.5);
-  float fine = noise(px * 0.92 + sheetOffset);
-  float mid1 = noise((r1 * px) * 0.44 + sheetOffset * 1.37 + vec2(19.3, 41.7));
-  float mid2 = noise((r2 * px) * 0.28 + sheetOffset * 0.73 + vec2(53.1, 11.9));
-  return fine * 0.48 + mid1 * 0.34 + mid2 * 0.18;
+float noise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+    mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
 }
 
 void main() {
@@ -62,14 +59,19 @@ void main() {
   float aspect = res.x / res.y;
   vec2 sheetOffset = vec2(uSeed * 37.3, uSeed * 61.7);
 
-  // 1. Isotropic cold-pressed cotton paper tooth & micro-bump raking gradient
-  float tooth = paperTooth(px, sheetOffset);
-  float toothX = paperTooth(px + vec2(1.2, 0.0), sheetOffset);
-  float toothY = paperTooth(px + vec2(0.0, 1.2), sheetOffset);
-  vec2 toothGrad = vec2(tooth - toothX, tooth - toothY);
+  // 1. Isotropic cold-pressed cotton paper tooth & tuned analytical micro-bump gradient
+  //    Evaluated in physical pixel space so grain stays crisp at every viewport width.
+  mat2 rot = mat2(0.866, 0.5, -0.5, 0.866);
+  vec3 fine = noiseWithDeriv(px * 0.88 + sheetOffset);
+  vec3 mid = noiseWithDeriv((rot * px) * 0.36 + sheetOffset * 1.37 + vec2(19.3, 41.7));
 
-  // Broad handmade cotton pulp variation
-  float pulpCloud = fbm(px * 0.016 + sheetOffset * 0.25) - 0.5;
+  float tooth = fine.x * 0.56 + mid.x * 0.44;
+  // Transform rotated octave gradient back to screen space (transpose(rot) * grad).
+  vec2 midGrad = vec2(0.866 * mid.y + 0.5 * mid.z, -0.5 * mid.y + 0.866 * mid.z);
+  vec2 toothGrad = -(fine.yz * 0.48 + midGrad * 0.38);
+
+  // Broad handmade cotton pulp variation (single smooth octave)
+  float pulpCloud = noise(px * 0.018 + sheetOffset * 0.25) - 0.5;
 
   // 2. Directional solar/lunar raking illumination (pure matte diffuse — zero plastic gloss)
   vec2 light2D = uLightDir.xy;
@@ -100,7 +102,7 @@ void main() {
   float directionalSide = clamp(0.5 + dot(centered, lightDir2D) * 0.84, 0.0, 1.0);
 
   // Micro-bump catches low-angle grazing light right inside the sunlit corner
-  float rakingTooth = dot(toothGrad, lightDir2D) * (0.55 + 0.95 * cornerPool);
+  float rakingTooth = dot(toothGrad, lightDir2D) * (0.28 + 0.48 * cornerPool);
 
   // 3. Compose matte cotton paper color (outer stepped sheets vs cream backplate)
   vec3 col = uBaseColor;
@@ -111,14 +113,14 @@ void main() {
 
   // Crisp cold-pressed tooth micro-relief
   float toothAmp = mix(0.088, 0.048, isBackplate);
-  col += vec3((tooth - 0.5) * toothAmp + rakingTooth * mix(0.125, 0.048, isBackplate));
+  col += vec3((tooth - 0.5) * toothAmp + rakingTooth * mix(0.11, 0.044, isBackplate));
 
   // Outer stepped paper sheets (depth 0.0 .. 0.8)
   float layerLightScale = mix(1.05, 0.74, uLayerDepth);
   float warmWash = clamp(cornerPool * 0.84 + rakingBeam * 0.40, 0.0, 1.0) * layerLightScale;
   float dayBoost = mix(0.36, 1.0, uDaylightFactor);
 
-  // Rich golden-warm matte grazing light (matches concept_1 sunlit paper glow)
+  // Rich golden-warm matte grazing light
   vec3 sunlitPaper = mix(col * 1.22, uLightColor, 0.54);
   vec3 outerLit = mix(col, sunlitPaper, warmWash * 0.84 * dayBoost);
   outerLit = mix(outerLit * mix(uShadowTint, vec3(1.0), 0.34), outerLit * 1.06, directionalSide);

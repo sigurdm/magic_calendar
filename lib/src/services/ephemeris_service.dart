@@ -145,7 +145,7 @@ final class EphemerisWorker {
   ) async {
     if (_kIsWeb) {
       final service = _webFallbackService ??= AstronomiaEphemerisService();
-      return service.getIntervals(start, end);
+      return service.getIntervalsChunked(start, end);
     }
     await init();
     final sendPort = _sendPort;
@@ -824,6 +824,154 @@ final class AstronomiaEphemerisService implements EphemerisService {
     return (lat2 >= lat1 && lat2 >= lat3 && lat2 >= 5.0) || lat2 >= 5.12;
   }
 
+  /// Computes calendar intervals across `[start, end]` cooperatively in short
+  /// time-sliced chunks so single-threaded Flutter Web builds stay responsive
+  /// at 60fps while computing multi-month Swiss Ephemeris windows.
+  ///
+  /// The [chunkBudgetMs] must be positive.
+  Future<List<CalendarInterval>> getIntervalsChunked(
+    DateTime start,
+    DateTime end, {
+    int chunkBudgetMs = 6,
+  }) async {
+    if (chunkBudgetMs <= 0) {
+      throw ArgumentError.value(
+        chunkBudgetMs,
+        'chunkBudgetMs',
+        'Must be positive',
+      );
+    }
+
+    final sw = Stopwatch()..start();
+    Future<void> maybeYield() async {
+      if (sw.elapsedMilliseconds >= chunkBudgetMs) {
+        await Future<void>.delayed(Duration.zero);
+        sw
+          ..reset()
+          ..start();
+      }
+    }
+
+    final searchStart = start.subtract(const Duration(days: 2));
+    final searchEnd = end.add(const Duration(days: 2));
+    final startJD = _toJD(searchStart);
+    final endJD = _toJD(searchEnd);
+
+    final scanner = _MoonWindowScanner(startJD);
+    int stepIndex = 0;
+    for (
+      double t = startJD;
+      t <= endJD;
+      t += _MoonWindowScanner.nodeStep, stepIndex++
+    ) {
+      if ((stepIndex & 0x1F) == 0) {
+        await maybeYield();
+      }
+      final p = _geoMoonAt(t);
+      scanner.addSample(t, stepIndex, p.latitude, p.distance);
+    }
+
+    final List<CalendarInterval> intervals = [];
+    DateTime current = start;
+    int intervalStep = 0;
+
+    while (current.isBefore(end)) {
+      if ((intervalStep & 0x07) == 0) {
+        await maybeYield();
+      }
+      intervalStep++;
+      final intervalEnd = current.add(const Duration(hours: 2));
+      _appendIntervalStep(
+        intervals: intervals,
+        current: current,
+        intervalEnd: intervalEnd,
+        scanner: scanner,
+      );
+      current = intervalEnd;
+    }
+
+    return intervals;
+  }
+
+  void _appendIntervalStep({
+    required List<CalendarInterval> intervals,
+    required DateTime current,
+    required DateTime intervalEnd,
+    required _MoonWindowScanner scanner,
+  }) {
+    final currentJD = _toJD(current);
+
+    final isNearNode = scanner.nodeWindows.any(
+      (w) => currentJD >= w.$1 && currentJD <= w.$2,
+    );
+    final isNearPerigee = scanner.perigeeWindows.any(
+      (w) => currentJD >= w.$1 && currentJD <= w.$2,
+    );
+    final isGrayDay = isNearNode || isNearPerigee;
+
+    String message = '';
+    if (isNearNode) {
+      message = 'Gray Day: Near Lunar Node.';
+    } else if (isNearPerigee) {
+      message = 'Gray Day: Near Lunar Perigee (Pg).';
+    }
+
+    PlantQuality quality = PlantQuality.none;
+    bool isSpecial = false;
+    if (!isGrayDay) {
+      final moonLon = getMoonLongitude(current);
+      quality = getQualityFromLongitude(moonLon, dornachBoundaries);
+
+      final isNearApogeeVal = scanner.apogeeWindows.any(
+        (w) => currentJD >= w.$1 && currentJD <= w.$2,
+      );
+      final planets = getPlanets(current);
+      final isMoonSaturnOpp = isMoonSaturnOpposition(current);
+      final trineResult = calculateTrineQuality(planets, dornachBoundaries);
+
+      if (trineResult.quality != PlantQuality.none) {
+        quality = trineResult.quality;
+        message = trineResult.message;
+        isSpecial = true;
+      } else if (isNearApogeeVal) {
+        message = 'Apogee Window (Ag): High Light & Warmth Impulse.';
+        isSpecial = true;
+      } else if (isMoonSaturnOpp) {
+        message = 'Moon-Saturn Opposition (180°): Fungal Resistance & Strong Root Vigor.';
+        isSpecial = true;
+      }
+    }
+
+    if (intervals.isNotEmpty) {
+      final last = intervals.last;
+      if (last.quality == quality &&
+          last.isGrayDay == isGrayDay &&
+          last.isSpecial == isSpecial &&
+          last.message == message) {
+        intervals[intervals.length - 1] = CalendarInterval(
+          start: last.start,
+          end: intervalEnd,
+          quality: last.quality,
+          isGrayDay: last.isGrayDay,
+          isSpecial: last.isSpecial,
+          message: last.message,
+        );
+        return;
+      }
+    }
+
+    intervals.add(
+      CalendarInterval(
+        start: current,
+        end: intervalEnd,
+        quality: quality,
+        isGrayDay: isGrayDay,
+        isSpecial: isSpecial,
+        message: message,
+      ),
+    );
+  }
+
   @override
   List<CalendarInterval> getIntervals(DateTime start, DateTime end) {
     final searchStart = start.subtract(const Duration(days: 2));
@@ -834,62 +982,15 @@ final class AstronomiaEphemerisService implements EphemerisService {
     // Single pass at 1-hour steps across [searchStart, searchEnd] to extract:
     // 1. Node crossings (1-hour resolution)
     // 2. Perigee & Apogee extrema (2-hour resolution, every even step)
-    final nodeWindows = <(double, double)>[];
-    final perigeeWindows = <(double, double)>[];
-    final apogeeWindows = <(double, double)>[];
-
-    bool hasPrevious = false;
-    double prevLat = 0.0;
-    double prevLatT = startJD;
-
-    int distSampleCount = 0;
-    double prevDist1 = 0.0;
-    double prevDist2 = 0.0;
-    double prevDistT2 = startJD;
-
-    const nodeStep = 1.0 / 24.0; // 1 hour steps
-    const distStep = 2.0 / 24.0; // 2 hour steps
+    final scanner = _MoonWindowScanner(startJD);
     int stepIndex = 0;
-    for (double t = startJD; t <= endJD; t += nodeStep, stepIndex++) {
+    for (
+      double t = startJD;
+      t <= endJD;
+      t += _MoonWindowScanner.nodeStep, stepIndex++
+    ) {
       final p = _geoMoonAt(t);
-      if (hasPrevious && prevLat * p.latitude <= 0 && prevLat != p.latitude) {
-        final exactT =
-            prevLatT + nodeStep * (0 - prevLat) / (p.latitude - prevLat);
-        nodeWindows.add((exactT - 6.0 / 24.0, exactT + 6.0 / 24.0));
-      }
-      prevLat = p.latitude;
-      prevLatT = t;
-      hasPrevious = true;
-
-      if (stepIndex.isEven) {
-        if (distSampleCount >= 2) {
-          if (prevDist2 <= 0.00258 &&
-              prevDist2 < prevDist1 &&
-              prevDist2 < p.distance) {
-            final y1 = prevDist1;
-            final y2 = prevDist2;
-            final y3 = p.distance;
-            final denom = 2 * (y1 + y3 - 2 * y2);
-            final deltaT = denom > 0 ? -distStep * (y3 - y1) / denom : 0.0;
-            final exactT = prevDistT2 + deltaT;
-            perigeeWindows.add((exactT - 12.0 / 24.0, exactT + 12.0 / 24.0));
-          } else if (prevDist2 >= 0.00266 &&
-              prevDist2 > prevDist1 &&
-              prevDist2 > p.distance) {
-            final y1 = prevDist1;
-            final y2 = prevDist2;
-            final y3 = p.distance;
-            final denom = 2 * (y1 + y3 - 2 * y2);
-            final deltaT = denom != 0 ? -distStep * (y3 - y1) / denom : 0.0;
-            final exactT = prevDistT2 + deltaT;
-            apogeeWindows.add((exactT - 12.0 / 24.0, exactT + 12.0 / 24.0));
-          }
-        }
-        prevDist1 = prevDist2;
-        prevDist2 = p.distance;
-        prevDistT2 = t;
-        distSampleCount++;
-      }
+      scanner.addSample(t, stepIndex, p.latitude, p.distance);
     }
 
     final List<CalendarInterval> intervals = [];
@@ -897,79 +998,12 @@ final class AstronomiaEphemerisService implements EphemerisService {
 
     while (current.isBefore(end)) {
       final intervalEnd = current.add(const Duration(hours: 2));
-      final currentJD = _toJD(current);
-
-      final isNearNode = nodeWindows.any(
-        (w) => currentJD >= w.$1 && currentJD <= w.$2,
+      _appendIntervalStep(
+        intervals: intervals,
+        current: current,
+        intervalEnd: intervalEnd,
+        scanner: scanner,
       );
-      final isNearPerigee = perigeeWindows.any(
-        (w) => currentJD >= w.$1 && currentJD <= w.$2,
-      );
-      final isGrayDay = isNearNode || isNearPerigee;
-
-      String message = '';
-      if (isNearNode) {
-        message = 'Gray Day: Near Lunar Node.';
-      } else if (isNearPerigee) {
-        message = 'Gray Day: Near Lunar Perigee (Pg).';
-      }
-
-      PlantQuality quality = PlantQuality.none;
-      bool isSpecial = false;
-      if (!isGrayDay) {
-        final moonLon = getMoonLongitude(current);
-        quality = getQualityFromLongitude(moonLon, dornachBoundaries);
-
-        final isNearApogeeVal = apogeeWindows.any(
-          (w) => currentJD >= w.$1 && currentJD <= w.$2,
-        );
-        final planets = getPlanets(current);
-        final isMoonSaturnOpp = isMoonSaturnOpposition(current);
-        final trineResult = calculateTrineQuality(planets, dornachBoundaries);
-
-        if (trineResult.quality != PlantQuality.none) {
-          quality = trineResult.quality;
-          message = trineResult.message;
-          isSpecial = true;
-        } else if (isNearApogeeVal) {
-          message = 'Apogee Window (Ag): High Light & Warmth Impulse.';
-          isSpecial = true;
-        } else if (isMoonSaturnOpp) {
-          message = 'Moon-Saturn Opposition (180°): Fungal Resistance & Strong Root Vigor.';
-          isSpecial = true;
-        }
-      }
-
-      if (intervals.isNotEmpty) {
-        final last = intervals.last;
-        if (last.quality == quality &&
-            last.isGrayDay == isGrayDay &&
-            last.isSpecial == isSpecial &&
-            last.message == message) {
-          intervals[intervals.length - 1] = CalendarInterval(
-            start: last.start,
-            end: intervalEnd,
-            quality: last.quality,
-            isGrayDay: last.isGrayDay,
-            isSpecial: last.isSpecial,
-            message: last.message,
-          );
-          current = intervalEnd;
-          continue;
-        }
-      }
-
-      intervals.add(
-        CalendarInterval(
-          start: current,
-          end: intervalEnd,
-          quality: quality,
-          isGrayDay: isGrayDay,
-          isSpecial: isSpecial,
-          message: message,
-        ),
-      );
-
       current = intervalEnd;
     }
 
@@ -978,4 +1012,67 @@ final class AstronomiaEphemerisService implements EphemerisService {
 
   @override
   void dispose() {}
+}
+
+final class _MoonWindowScanner {
+  static const double nodeStep = 1.0 / 24.0; // 1 hour steps
+  static const double _distStep = 2.0 / 24.0; // 2 hour steps
+
+  final List<(double, double)> nodeWindows = <(double, double)>[];
+  final List<(double, double)> perigeeWindows = <(double, double)>[];
+  final List<(double, double)> apogeeWindows = <(double, double)>[];
+
+  bool _hasPrevious = false;
+  double _prevLat = 0.0;
+  double _prevLatT;
+
+  int _distSampleCount = 0;
+  double _prevDist1 = 0.0;
+  double _prevDist2 = 0.0;
+  double _prevDistT2;
+
+  _MoonWindowScanner(double startJD)
+    : _prevLatT = startJD,
+      _prevDistT2 = startJD;
+
+  void addSample(double t, int stepIndex, double latitude, double distance) {
+    if (_hasPrevious && _prevLat * latitude <= 0 && _prevLat != latitude) {
+      final exactT =
+          _prevLatT + nodeStep * (0 - _prevLat) / (latitude - _prevLat);
+      nodeWindows.add((exactT - 6.0 / 24.0, exactT + 6.0 / 24.0));
+    }
+    _prevLat = latitude;
+    _prevLatT = t;
+    _hasPrevious = true;
+
+    if (stepIndex.isEven) {
+      if (_distSampleCount >= 2) {
+        if (_prevDist2 <= 0.00258 &&
+            _prevDist2 < _prevDist1 &&
+            _prevDist2 < distance) {
+          final y1 = _prevDist1;
+          final y2 = _prevDist2;
+          final y3 = distance;
+          final denom = 2 * (y1 + y3 - 2 * y2);
+          final deltaT = denom > 0 ? -_distStep * (y3 - y1) / denom : 0.0;
+          final exactT = _prevDistT2 + deltaT;
+          perigeeWindows.add((exactT - 12.0 / 24.0, exactT + 12.0 / 24.0));
+        } else if (_prevDist2 >= 0.00266 &&
+            _prevDist2 > _prevDist1 &&
+            _prevDist2 > distance) {
+          final y1 = _prevDist1;
+          final y2 = _prevDist2;
+          final y3 = distance;
+          final denom = 2 * (y1 + y3 - 2 * y2);
+          final deltaT = denom != 0 ? -_distStep * (y3 - y1) / denom : 0.0;
+          final exactT = _prevDistT2 + deltaT;
+          apogeeWindows.add((exactT - 12.0 / 24.0, exactT + 12.0 / 24.0));
+        }
+      }
+      _prevDist1 = _prevDist2;
+      _prevDist2 = distance;
+      _prevDistT2 = t;
+      _distSampleCount++;
+    }
+  }
 }

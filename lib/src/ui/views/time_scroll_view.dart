@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
@@ -147,8 +148,12 @@ final class _TimeScrollViewState extends State<TimeScrollView>
 
   Future<ui.Image> _loadAssetImage(String path) async {
     final data = await rootBundle.load(path);
-    final codec = await ui.instantiateImageCodec(data.buffer.asUint8List());
+    final codec = await ui.instantiateImageCodec(
+      data.buffer.asUint8List(),
+      targetWidth: 96,
+    );
     final frameInfo = await codec.getNextFrame();
+    codec.dispose();
     return frameInfo.image;
   }
 
@@ -181,6 +186,12 @@ final class _TimeScrollViewState extends State<TimeScrollView>
       _centerTime.difference(_cachedStart!).inDays < 30 ||
       _cachedEnd!.difference(_centerTime).inDays < 30;
 
+  /// Horizontal pan overhang on each side of the viewport. Capped at 480 px
+  /// so wide desktop viewports avoid recording and replaying 3x-wide offscreen
+  /// timeline geometry while still keeping smooth drag room before recentering.
+  static double _panBufferFor(double viewportWidth) =>
+      math.min(viewportWidth * 0.5, 480.0);
+
   void _applyPanDelta(double dx) {
     if (dx == 0 || !dx.isFinite || _hourWidth <= 0) {
       return;
@@ -191,7 +202,8 @@ final class _TimeScrollViewState extends State<TimeScrollView>
     final timeChanged = nextCenterTime != _centerTime;
     _centerTime = nextCenterTime;
 
-    if (_panOffset.abs() > _viewportWidth / 2) {
+    final panBuffer = _panBufferFor(_viewportWidth);
+    if (_panOffset.abs() > panBuffer) {
       _cachedPainter = null;
       setState(() {
         _baseTime = _centerTime;
@@ -465,7 +477,8 @@ final class _TimeScrollViewState extends State<TimeScrollView>
           _initialZoomSet = true;
           _cachedPainter = null;
         }
-        final canvasWidth = _viewportWidth * 3;
+        final panBuffer = _panBufferFor(_viewportWidth);
+        final canvasWidth = _viewportWidth + panBuffer * 2;
         final painter = _resolvePainter();
 
         return SizedBox(
@@ -510,9 +523,9 @@ final class _TimeScrollViewState extends State<TimeScrollView>
                   return;
                 }
                 final activePainter = _resolvePainter();
-                // The 3x-wide canvas is centered inside the viewport and translated by _panOffset.
+                // The buffered canvas is centered inside the viewport and translated by _panOffset.
                 final canvasX =
-                    _viewportWidth + details.localPosition.dx - _panOffset;
+                    panBuffer + details.localPosition.dx - _panOffset;
                 final tapOffset = Offset(canvasX, dy);
                 final hitSize = Size(canvasWidth, 200);
                 if (widget.journalEntries.isNotEmpty) {
@@ -592,6 +605,8 @@ final class _TimeScrollViewState extends State<TimeScrollView>
                             minWidth: canvasWidth,
                             child: RepaintBoundary(
                               child: CustomPaint(
+                                isComplex: true,
+                                willChange: false,
                                 size: Size(canvasWidth, 200),
                                 painter: painter,
                               ),
