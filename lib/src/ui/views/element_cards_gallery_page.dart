@@ -61,10 +61,10 @@ final class _ElementCardsGalleryPageState
       message: message,
       sapFlow: 'Rising',
       vitality: 'Optimal',
-      moonPhase: MoonPhaseInfo(
-        phaseAngle: 0.5,
-        illuminatedFraction: 0.5,
-        isWaxing: true,
+      moonPhase: const MoonPhaseInfo(
+        phaseAngle: 180.0,
+        illuminatedFraction: 1.0,
+        isWaxing: false,
       ),
       planets: [],
     );
@@ -124,10 +124,22 @@ final class _ElementCardsGalleryPageState
         '18:30 West',
       ),
       (
-        DateTime(now.year, now.month, now.day, 23, 0),
-        'Night (23:00)',
-        'Crescent Moon Overhead — Silvery Indigo Nocturne',
-        '23:00 Night',
+        DateTime(now.year, now.month, now.day, 20, 30),
+        'Moonrise (20:30)',
+        'Full Moon Rising in East — Silver Raking Beams from Left',
+        '20:30 Moon E',
+      ),
+      (
+        DateTime(now.year, now.month, now.day, 0, 30),
+        'Lunar Transit (00:30)',
+        'Full Moon Overhead — Luminous Pearl-Silver Zenith',
+        '00:30 Moon ↑',
+      ),
+      (
+        DateTime(now.year, now.month, now.day, 4, 30),
+        'Moonset (04:30)',
+        'Full Moon Setting in West — Silver Beams from Right',
+        '04:30 Moon W',
       ),
     ];
 

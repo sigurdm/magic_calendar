@@ -9,6 +9,7 @@ uniform vec3 uLightDir;        // Normalized 3D solar/lunar direction (lx, ly, l
 uniform float uDaylightFactor; // 0.0 night to 1.0 full daylight
 uniform float uLayerDepth;     // 0.0 outermost sheet .. 0.8 inner frame .. 1.0 cream backplate
 uniform float uSeed;           // Unique offset per paper sheet
+uniform float uMoonlightStrength; // 0.0 during day or moonless night .. 1.0 high Full Moon
 
 out vec4 fragColor;
 
@@ -101,8 +102,10 @@ void main() {
   vec2 centered = (uv - vec2(0.5, 0.5)) * vec2(1.0, 0.9);
   float directionalSide = clamp(0.5 + dot(centered, lightDir2D) * 0.84, 0.0, 1.0);
 
-  // Micro-bump catches low-angle grazing light right inside the sunlit corner
-  float rakingTooth = dot(toothGrad, lightDir2D) * (0.28 + 0.48 * cornerPool);
+  // Micro-bump catches low-angle grazing light right inside the sun/moonlit corner
+  float dayMask = smoothstep(0.0, 0.45, uDaylightFactor);
+  float rakingBoost = mix(0.24 + 0.76 * uMoonlightStrength, 1.0, dayMask);
+  float rakingTooth = dot(toothGrad, lightDir2D) * (0.28 + 0.48 * cornerPool) * rakingBoost;
 
   // 3. Compose matte cotton paper color (outer stepped sheets vs cream backplate)
   vec3 col = uBaseColor;
@@ -119,10 +122,11 @@ void main() {
   float layerLightScale = mix(1.05, 0.74, uLayerDepth);
   float warmWash = clamp(cornerPool * 0.84 + rakingBeam * 0.40, 0.0, 1.0) * layerLightScale;
   float dayBoost = mix(0.36, 1.0, uDaylightFactor);
+  float beamBoost = mix(0.10 + 0.66 * uMoonlightStrength, dayBoost, dayMask);
 
-  // Rich golden-warm matte grazing light
-  vec3 sunlitPaper = mix(col * 1.22, uLightColor, 0.54);
-  vec3 outerLit = mix(col, sunlitPaper, warmWash * 0.84 * dayBoost);
+  // Rich golden-warm sunlight by day, luminous silver-blue moonlight by night
+  vec3 sunlitPaper = mix(col * 1.22, uLightColor, mix(0.64, 0.54, dayMask));
+  vec3 outerLit = mix(col, sunlitPaper, warmWash * 0.84 * beamBoost);
   outerLit = mix(outerLit * mix(uShadowTint, vec3(1.0), 0.34), outerLit * 1.06, directionalSide);
 
   // Cream center backplate (depth 1.0)
@@ -137,14 +141,22 @@ void main() {
     innerSunPool * 0.62
   );
 
-  // Moonlit vellum at night (preserves a whisper of warm archival paper tone under cool moonlight)
-  vec3 nightVellum = mix(col * vec3(0.64, 0.68, 0.78), uLightColor * 0.72, innerSunPool * 0.34);
-  backLit = mix(nightVellum, backLit, smoothstep(0.0, 0.45, uDaylightFactor));
+  // Moonlit vellum at night (sweeps cool silver moonlight across the recessed
+  // stage when the Moon is up, settling to quiet twilight when moonless)
+  vec3 nightVellumBase = col * mix(vec3(0.54, 0.59, 0.71), vec3(0.62, 0.67, 0.78), uMoonlightStrength);
+  vec3 nightVellum = mix(
+    nightVellumBase,
+    uLightColor * 0.86,
+    innerSunPool * (0.12 + 0.46 * uMoonlightStrength)
+  );
+  backLit = mix(nightVellum, backLit, dayMask);
 
   vec3 finalRgb = mix(outerLit, backLit, isBackplate);
 
-  // Gentle nocturnal moonlight shift on outer sheets (keeps element pigment recognizable!)
-  vec3 nightOuter = finalRgb * vec3(0.76, 0.81, 0.92);
+  // Nocturnal moonlight shift on outer sheets (keeps element pigment recognizable
+  // while letting moving raking moonbeams shimmer along the moonward paper steps)
+  vec3 nightOuter = finalRgb * mix(vec3(0.64, 0.70, 0.83), vec3(0.74, 0.80, 0.92), uMoonlightStrength)
+      + uLightColor * (warmWash * uMoonlightStrength * 0.10);
   finalRgb = mix(mix(nightOuter, finalRgb, isBackplate), finalRgb, smoothstep(0.0, 0.40, uDaylightFactor));
 
   // Subtle organic cotton fiber micro-flecks

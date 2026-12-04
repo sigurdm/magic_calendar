@@ -265,6 +265,28 @@ final class PsaligrafiShadowboxCard extends StatefulWidget {
     return 238.0 + ((width - 460.0) / 720.0).clamp(0.0, 1.0) * 18.0;
   }
 
+  /// Exposes computed solar/lunar lighting parameters for unit tests.
+  @visibleForTesting
+  static ({
+    bool isDay,
+    double lx,
+    double ly,
+    double lz,
+    double daylightFactor,
+    double moonlightStrength,
+  })
+  debugComputeLighting(DateTime time, CalendarInfo info) {
+    final light = _PsaligrafiLightState.compute(time, info);
+    return (
+      isDay: light.isDay,
+      lx: light.lx,
+      ly: light.ly,
+      lz: light.lz,
+      daylightFactor: light.daylightFactor,
+      moonlightStrength: light.moonlightStrength,
+    );
+  }
+
   @override
   State<PsaligrafiShadowboxCard> createState() =>
       _PsaligrafiShadowboxCardState();
@@ -665,6 +687,7 @@ final class _PsaligrafiShadowboxCardState
           qLy: (light.ly * 100).round(),
           qLz: (light.lz * 100).round(),
           qDaylight: (light.daylightFactor * 100).round(),
+          qMoonlight: (light.moonlightStrength * 100).round(),
           lightColorValue: light.lightColor.toARGB32(),
           artworkLayout: widget.artworkLayout,
           useSplitLayout: useSplitLayout,
@@ -819,6 +842,7 @@ typedef _PsaligrafiBakeKey = ({
   int qLy,
   int qLz,
   int qDaylight,
+  int qMoonlight,
   int lightColorValue,
   PsaligrafiArtworkLayout artworkLayout,
   bool useSplitLayout,
@@ -1098,6 +1122,7 @@ final class _PsaligrafiLightState {
   final double ly;
   final double lz;
   final double daylightFactor;
+  final double moonlightStrength;
   final Color lightColor;
   final Color shadowTint;
   final Color edgeHighlightColor;
@@ -1109,10 +1134,19 @@ final class _PsaligrafiLightState {
     required this.ly,
     required this.lz,
     required this.daylightFactor,
+    required this.moonlightStrength,
     required this.lightColor,
     required this.shadowTint,
     required this.edgeHighlightColor,
   });
+
+  static double _wrapSignedDegrees(double degrees) =>
+      ((degrees + 180.0) % 360.0) - 180.0;
+
+  static double _smoothstep(double edge0, double edge1, double x) {
+    final t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+  }
 
   factory _PsaligrafiLightState.compute(DateTime time, CalendarInfo info) {
     final solar = DiurnalSolarLighting.compute(time, info);
@@ -1188,22 +1222,96 @@ final class _PsaligrafiLightState {
         ly: ly,
         lz: lz,
         daylightFactor: solar.daylightFactor.clamp(0.45, 1.0),
+        moonlightStrength: 0.0,
         lightColor: lightColor,
         shadowTint: shadowTint,
         edgeHighlightColor: edgeHighlight,
       );
     }
 
-    return const _PsaligrafiLightState(
+    // Nocturnal moonlight: derive the Moon's astronomical hour angle from
+    // solar hour angle and lunar elongation (reconstructed from illumination +
+    // waxing/waning so both ephemeris and synthetic MoonPhaseInfo inputs work).
+    final solarHourAngleDeg = _wrapSignedDegrees(
+      (time.difference(solarNoon).inMinutes / 1440.0) * 360.0,
+    );
+    final illum = info.moonPhase.illuminatedFraction.clamp(0.0, 1.0);
+    final halfElongationDeg =
+        math.acos((1.0 - 2.0 * illum).clamp(-1.0, 1.0)) * 180.0 / math.pi;
+    final elongationDeg = info.moonPhase.isWaxing
+        ? halfElongationDeg
+        : (360.0 - halfElongationDeg) % 360.0;
+    final lunarHourAngleDeg = _wrapSignedDegrees(
+      solarHourAngleDeg - elongationDeg,
+    );
+
+    // Smooth fade across moonrise (-98°..-72°) and moonset (+72°..+98°) so
+    // moonlight enters from the East and exits to the West without popping.
+    final horizonClearanceDeg = 90.0 - lunarHourAngleDeg.abs();
+    final elevationFactor = _smoothstep(-8.0, 18.0, horizonClearanceDeg);
+    final phaseGlow = math.pow(illum, 0.55).toDouble();
+    final moonlightStrength = (phaseGlow * elevationFactor).clamp(0.0, 1.0);
+
+    // Smoothly blend direction and palette from calm overhead starlight toward
+    // the directional lunar vector so moonrise, moonset, and thin crescents
+    // never jump abruptly across a threshold.
+    const starlightColor = Color(0xFF8FA4CC);
+    const starlightShadowTint = Color(0xFF47536E);
+    const starlightEdgeHighlight = Color(0xFFB5C7E8);
+
+    final moonProgress = ((lunarHourAngleDeg + 95.0) / 190.0).clamp(0.0, 1.0);
+    final theta = (moonProgress - 0.5) * (math.pi * 0.90);
+    final moonLx = (math.sin(theta) * 0.86).clamp(-0.86, 0.86);
+    final moonLy = -(0.34 + 0.54 * math.cos(theta)).clamp(0.34, 0.88);
+    final moonLz = (0.36 + 0.28 * math.cos(theta)).clamp(0.32, 0.68);
+    final altitudeFactor = math.cos(theta).clamp(0.0, 1.0);
+
+    final dirBlend = _smoothstep(0.0, 0.35, moonlightStrength);
+    final lx = moonLx * dirBlend;
+    final ly = ui.lerpDouble(-0.78, moonLy, dirBlend)!;
+    final lz = ui.lerpDouble(0.62, moonLz, dirBlend)!;
+
+    // Soft silver-lavender at moonrise/moonset brightening to crisp pearl-silver
+    // near lunar transit overhead.
+    final moonLightColor = Color.lerp(
+      const Color(0xFFA7BBE6),
+      const Color(0xFFDCE9FF),
+      altitudeFactor * (0.45 + 0.55 * phaseGlow),
+    )!;
+    final moonShadowTint = Color.lerp(
+      const Color(0xFF4F5D7C),
+      const Color(0xFF5D6D8F),
+      altitudeFactor,
+    )!;
+    final moonEdgeHighlight = Color.lerp(
+      const Color(0xFFC4D6F5),
+      const Color(0xFFF0F6FF),
+      altitudeFactor * (0.40 + 0.60 * phaseGlow),
+    )!;
+
+    return _PsaligrafiLightState(
       isDay: false,
-      progress: 0.5,
-      lx: -0.44,
-      ly: -0.74,
-      lz: 0.58,
+      progress: ui.lerpDouble(0.5, moonProgress, dirBlend)!,
+      lx: lx,
+      ly: ly,
+      lz: lz,
       daylightFactor: 0.0,
-      lightColor: Color(0xFFB4C8EE),
-      shadowTint: Color(0xFF5D6B88),
-      edgeHighlightColor: Color(0xFFDCE7FA),
+      moonlightStrength: moonlightStrength,
+      lightColor: Color.lerp(
+        starlightColor,
+        moonLightColor,
+        moonlightStrength,
+      )!,
+      shadowTint: Color.lerp(
+        starlightShadowTint,
+        moonShadowTint,
+        moonlightStrength,
+      )!,
+      edgeHighlightColor: Color.lerp(
+        starlightEdgeHighlight,
+        moonEdgeHighlight,
+        moonlightStrength,
+      )!,
     );
   }
 }
@@ -1443,10 +1551,11 @@ final class _PsaligrafiPainter extends CustomPainter {
       shader.setFloat(11, light.lx);
       shader.setFloat(12, light.ly);
       shader.setFloat(13, light.lz);
-      // uDaylightFactor, uLayerDepth, uSeed
+      // uDaylightFactor, uLayerDepth, uSeed, uMoonlightStrength
       shader.setFloat(14, light.daylightFactor);
       shader.setFloat(15, layerDepth);
       shader.setFloat(16, seed);
+      shader.setFloat(17, light.moonlightStrength);
 
       return Paint()
         ..shader = shader
@@ -1514,7 +1623,9 @@ final class _PsaligrafiPainter extends CustomPainter {
     canvas.save();
     canvas.clipRRect(geometry.outerRRect);
 
-    final double shadowStrength = light.isDay ? 1.0 : 0.72;
+    final double shadowStrength = light.isDay
+        ? 1.0
+        : (0.28 + 0.60 * light.moonlightStrength);
     const double stepPx = 6.2;
 
     // 1. Paint the luminous warm cream cotton backplate + watercolor artwork +
@@ -1585,10 +1696,12 @@ final class _PsaligrafiPainter extends CustomPainter {
       final edgeColor = Color.lerp(
         baseColor,
         light.edgeHighlightColor,
-        light.isDay ? 0.56 : 0.34,
+        light.isDay ? 0.56 : (0.22 + 0.42 * light.moonlightStrength),
       )!;
       final edgePaint = Paint()
-        ..color = edgeColor.withValues(alpha: light.isDay ? 0.82 : 0.52)
+        ..color = edgeColor.withValues(
+          alpha: light.isDay ? 0.82 : (0.24 + 0.56 * light.moonlightStrength),
+        )
         ..isAntiAlias = true;
       canvas.save();
       canvas.translate(light.lx * 1.15, light.ly * 1.15);
@@ -1629,7 +1742,9 @@ final class _PsaligrafiPainter extends CustomPainter {
         Offset(size.width * sunCornerX, 0),
         Offset(size.width * (1.0 - sunCornerX), size.height),
         [
-          light.edgeHighlightColor.withValues(alpha: light.isDay ? 0.34 : 0.18),
+          light.edgeHighlightColor.withValues(
+            alpha: light.isDay ? 0.34 : (0.10 + 0.28 * light.moonlightStrength),
+          ),
           Colors.transparent,
           Colors.black.withValues(alpha: 0.22),
         ],
@@ -1694,7 +1809,11 @@ final class _PsaligrafiPainter extends CustomPainter {
     if (!useSplitLayout) {
       final cushionColor = light.isDay
           ? palette.backplate
-          : Color.lerp(palette.backplate, const Color(0xFF9EAAC2), 0.55)!;
+          : Color.lerp(
+              Color.lerp(palette.backplate, const Color(0xFF8C9BB8), 0.50)!,
+              light.lightColor,
+              0.22 * light.moonlightStrength,
+            )!;
       final center = geometry.safeTextRect.center;
       final rx = geometry.safeTextRect.width * 0.56;
       final ry = geometry.safeTextRect.height * 0.62;
@@ -1726,6 +1845,7 @@ final class _PsaligrafiPainter extends CustomPainter {
         oldDelegate.light.lx != light.lx ||
         oldDelegate.light.ly != light.ly ||
         oldDelegate.light.daylightFactor != light.daylightFactor ||
+        oldDelegate.light.moonlightStrength != light.moonlightStrength ||
         oldDelegate.layerShaders != layerShaders ||
         oldDelegate.watercolorShader != watercolorShader ||
         oldDelegate.artworkImage != artworkImage ||

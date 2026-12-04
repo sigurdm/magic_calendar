@@ -389,5 +389,160 @@ void main() {
         expect(activePainterName(), '_BakedPsaligrafiPainter');
       },
     );
+
+    test('moves nocturnal moonlight across the papercut from lunar hour angle and phase', () {
+      CalendarInfo infoWithMoon({
+        required double illuminatedFraction,
+        required bool isWaxing,
+      }) {
+        return CalendarInfo(
+          quality: PlantQuality.leaf,
+          isSpecial: false,
+          isGrayDay: false,
+          message: '',
+          sapFlow: 'Rising',
+          vitality: 'Optimal',
+          isMoonAscending: true,
+          moonPhase: MoonPhaseInfo(
+            illuminatedFraction: illuminatedFraction,
+            isWaxing: isWaxing,
+            phaseAngle: 0.0,
+          ),
+          planets: const [],
+        );
+      }
+
+      // Full Moon sweeps East (left) -> Lunar Transit (overhead) -> West (right) all night.
+      final fullMoon = infoWithMoon(illuminatedFraction: 1.0, isWaxing: false);
+      final moonrise = PsaligrafiShadowboxCard.debugComputeLighting(
+        DateTime(2026, 6, 14, 20, 30),
+        fullMoon,
+      );
+      final transit = PsaligrafiShadowboxCard.debugComputeLighting(
+        DateTime(2026, 6, 14, 0, 30),
+        fullMoon,
+      );
+      final moonset = PsaligrafiShadowboxCard.debugComputeLighting(
+        DateTime(2026, 6, 14, 4, 30),
+        fullMoon,
+      );
+      expect(moonrise.isDay, isFalse);
+      expect(moonrise.lx, lessThan(-0.5));
+      expect(moonrise.moonlightStrength, greaterThan(0.8));
+
+      expect(transit.isDay, isFalse);
+      expect(transit.lx.abs(), lessThan(0.05));
+      expect(transit.ly, lessThan(-0.85));
+      expect(transit.moonlightStrength, closeTo(1.0, 0.02));
+
+      expect(moonset.isDay, isFalse);
+      expect(moonset.lx, greaterThan(0.5));
+      expect(moonset.moonlightStrength, greaterThan(0.8));
+
+      // First Quarter shines in the western evening sky, then sets after midnight.
+      final firstQuarter = infoWithMoon(
+        illuminatedFraction: 0.5,
+        isWaxing: true,
+      );
+      final fqEvening = PsaligrafiShadowboxCard.debugComputeLighting(
+        DateTime(2026, 6, 14, 21, 30),
+        firstQuarter,
+      );
+      final fqLateNight = PsaligrafiShadowboxCard.debugComputeLighting(
+        DateTime(2026, 6, 14, 2, 30),
+        firstQuarter,
+      );
+      expect(fqEvening.lx, greaterThan(0.3));
+      expect(fqEvening.moonlightStrength, greaterThan(0.5));
+      expect(fqLateNight.moonlightStrength, 0.0);
+      expect(fqLateNight.lx, 0.0);
+
+      // Last Quarter is below the horizon in the evening and rises in the East before dawn.
+      final lastQuarter = infoWithMoon(
+        illuminatedFraction: 0.5,
+        isWaxing: false,
+      );
+      final lqEvening = PsaligrafiShadowboxCard.debugComputeLighting(
+        DateTime(2026, 6, 14, 21, 30),
+        lastQuarter,
+      );
+      final lqPreDawn = PsaligrafiShadowboxCard.debugComputeLighting(
+        DateTime(2026, 6, 14, 3, 30),
+        lastQuarter,
+      );
+      expect(lqEvening.moonlightStrength, 0.0);
+      expect(lqPreDawn.lx, lessThan(-0.3));
+      expect(lqPreDawn.moonlightStrength, greaterThan(0.5));
+
+      // New Moon settles into calm ambient starlight; daytime keeps moonlight at 0.
+      final newMoon = infoWithMoon(illuminatedFraction: 0.0, isWaxing: true);
+      final newMoonNight = PsaligrafiShadowboxCard.debugComputeLighting(
+        DateTime(2026, 6, 14, 0, 30),
+        newMoon,
+      );
+      expect(newMoonNight.isDay, isFalse);
+      expect(newMoonNight.moonlightStrength, 0.0);
+      expect(newMoonNight.lx, 0.0);
+
+      final noonDay = PsaligrafiShadowboxCard.debugComputeLighting(
+        DateTime(2026, 6, 14, 12, 30),
+        fullMoon,
+      );
+      expect(noonDay.isDay, isTrue);
+      expect(noonDay.moonlightStrength, 0.0);
+      expect(noonDay.daylightFactor, greaterThan(0.5));
+
+      // Continuous across moonrise/moonset fade edges (no hard directional snap).
+      // For First Quarter (elongation 90°) with solarNoon 12:30, lunar hour angle
+      // hits +98° (fade edge) at solar hour angle 188° ≈ 01:02 (next calendar day).
+      final justBeforeSet = PsaligrafiShadowboxCard.debugComputeLighting(
+        DateTime(2026, 6, 15, 0, 58),
+        firstQuarter,
+      );
+      final rightAtSetEdge = PsaligrafiShadowboxCard.debugComputeLighting(
+        DateTime(2026, 6, 15, 1, 2),
+        firstQuarter,
+      );
+      final justAfterSet = PsaligrafiShadowboxCard.debugComputeLighting(
+        DateTime(2026, 6, 15, 1, 6),
+        firstQuarter,
+      );
+      expect((justBeforeSet.lx - rightAtSetEdge.lx).abs(), lessThan(0.05));
+      expect((rightAtSetEdge.lx - justAfterSet.lx).abs(), lessThan(0.05));
+      expect(justAfterSet.moonlightStrength, 0.0);
+
+      // Explicit DiurnalRhythmInfo with solarNoon on a different calendar date
+      // than `time` still wraps cleanly to overhead lunar transit.
+      final diurnalSolarNoon = DateTime(2026, 6, 14, 13, 10);
+      final fullMoonWithDiurnal = CalendarInfo(
+        quality: PlantQuality.leaf,
+        isSpecial: false,
+        isGrayDay: false,
+        message: '',
+        sapFlow: 'Rising',
+        vitality: 'Optimal',
+        isMoonAscending: true,
+        moonPhase: const MoonPhaseInfo(
+          illuminatedFraction: 1.0,
+          isWaxing: false,
+          phaseAngle: 180.0,
+        ),
+        planets: const [],
+        diurnalRhythm: DiurnalRhythmInfo.fromSunTimes(
+          time: DateTime(2026, 6, 15, 1, 10),
+          sunrise: DateTime(2026, 6, 14, 4, 30),
+          sunset: DateTime(2026, 6, 14, 21, 50),
+          solarNoon: diurnalSolarNoon,
+        ),
+      );
+      final crossDayTransit = PsaligrafiShadowboxCard.debugComputeLighting(
+        DateTime(2026, 6, 15, 1, 10),
+        fullMoonWithDiurnal,
+      );
+      expect(crossDayTransit.isDay, isFalse);
+      expect(crossDayTransit.lx.abs(), lessThan(0.05));
+      expect(crossDayTransit.ly, lessThan(-0.85));
+      expect(crossDayTransit.moonlightStrength, closeTo(1.0, 0.02));
+    });
   });
 }
