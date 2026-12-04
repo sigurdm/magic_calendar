@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
@@ -273,16 +274,33 @@ final class _PsaligrafiShadowboxCardState
     extends State<PsaligrafiShadowboxCard> {
   static const int _sheetCount = 5;
   static const int _totalShaderLayers = _sheetCount + 1; // 5 sheets + backplate
+  static const double _shadowBleed = 44.0;
+  static const double _maxBakeDimensionPx = 2560.0;
+  static const Duration _rebakeDebounce = Duration(milliseconds: 150);
 
   List<ui.FragmentShader>? _layerShaders;
   ui.FragmentShader? _watercolorShader;
   ui.Image? _artworkImage;
   String? _loadedAssetPath;
+  bool _shadersReady = false;
+  bool _artworkSettled = false;
   late final DateTime _fallbackTime = DateTime.now();
 
   // Cached geometry keyed by rounded viewport dimensions & active element.
   _PsaligrafiGeometryKey? _cachedGeometryKey;
   _PsaligrafiGeometry? _cachedGeometry;
+
+  // Offscreen baked shadowbox image (drop shadow, 6 cotton-paper shaders,
+  // watercolor plate, 7 cast shadows, and centered clarity cushion) so
+  // scrolling on Flutter Web composites a single GPU textured quad per frame.
+  _PsaligrafiBakeKey? _bakedKey;
+  ui.Image? _bakedImage;
+  double _bakedScale = 1.0;
+  _PsaligrafiBakeKey? _scheduledBakeKey;
+  _PendingBakeRequest? _pendingBake;
+  bool _postFrameBakePending = false;
+  Timer? _bakeDebounceTimer;
+  final List<ui.Image> _pendingDisposeImages = [];
 
   @override
   void initState() {
@@ -314,7 +332,10 @@ final class _PsaligrafiShadowboxCardState
     if (cachedPlate != null) {
       _watercolorShader = cachedPlate.fragmentShader();
     }
-    if (_layerShaders != null && _watercolorShader != null) return;
+    if (_layerShaders != null && _watercolorShader != null) {
+      _shadersReady = true;
+      return;
+    }
 
     final results = await Future.wait([
       cachedPaper != null
@@ -338,21 +359,29 @@ final class _PsaligrafiShadowboxCardState
       if (_watercolorShader == null && plateProg != null) {
         _watercolorShader = plateProg.fragmentShader();
       }
+      _shadersReady = true;
     });
   }
 
   Future<void> _initArtworkImage() async {
-    if (widget.artworkLayout == PsaligrafiArtworkLayout.none) return;
+    if (widget.artworkLayout == PsaligrafiArtworkLayout.none) {
+      _artworkSettled = true;
+      return;
+    }
     final path = _botanicalAssetPath(
       widget.info.quality,
       widget.info.isGrayDay,
     );
-    if (_loadedAssetPath == path && _artworkImage != null) return;
+    if (_loadedAssetPath == path && _artworkImage != null) {
+      _artworkSettled = true;
+      return;
+    }
 
     final cached = _botanicalImageCache[path];
     if (cached != null) {
       _loadedAssetPath = path;
       _artworkImage = cached;
+      _artworkSettled = true;
       return;
     }
 
@@ -361,6 +390,8 @@ final class _PsaligrafiShadowboxCardState
       _artworkImage = null;
       _loadedAssetPath = null;
     }
+    _artworkSettled = false;
+    _cancelPendingBake();
 
     final img = await _loadBotanicalImage(path);
     if (!mounted) return;
@@ -373,11 +404,114 @@ final class _PsaligrafiShadowboxCardState
     setState(() {
       _loadedAssetPath = img != null ? path : null;
       _artworkImage = img;
+      _artworkSettled = true;
     });
+  }
+
+  void _cancelPendingBake() {
+    _bakeDebounceTimer?.cancel();
+    _bakeDebounceTimer = null;
+    _pendingBake = null;
+    _scheduledBakeKey = null;
+  }
+
+  void _deferDisposeImage(ui.Image image) {
+    _pendingDisposeImages.add(image);
+    if (_pendingDisposeImages.length == 1) {
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        _flushPendingDisposeImages();
+      });
+    }
+  }
+
+  void _flushPendingDisposeImages() {
+    if (_pendingDisposeImages.isEmpty) return;
+    for (final image in _pendingDisposeImages) {
+      image.dispose();
+    }
+    _pendingDisposeImages.clear();
+  }
+
+  void _scheduleBake(_PendingBakeRequest request) {
+    if (!_shadersReady || !_artworkSettled) return;
+    if (request.size.width <= 0 || request.size.height <= 0) return;
+    if (_scheduledBakeKey == request.key) return;
+
+    _scheduledBakeKey = request.key;
+    _pendingBake = request;
+
+    if (_bakedImage == null) {
+      // Initial bake: run immediately after the first settled frame so the
+      // cached texture is already warm before the user starts scrolling.
+      _bakeDebounceTimer?.cancel();
+      _bakeDebounceTimer = null;
+      if (!_postFrameBakePending) {
+        _postFrameBakePending = true;
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          _executePendingBake();
+        });
+      }
+      return;
+    }
+
+    // Subsequent changes (timeline scrubbing or window resize): debounce so
+    // rapid transitions paint directly without triggering gl.readPixels stalls
+    // mid-drag, then bake once settled.
+    _bakeDebounceTimer?.cancel();
+    _bakeDebounceTimer = Timer(_rebakeDebounce, _executePendingBake);
+  }
+
+  void _executePendingBake() {
+    _postFrameBakePending = false;
+    _bakeDebounceTimer?.cancel();
+    _bakeDebounceTimer = null;
+    final request = _pendingBake;
+    _pendingBake = null;
+    if (!mounted || request == null) return;
+    if (_bakedKey == request.key && _bakedImage != null) return;
+
+    final pixelWidth =
+        ((request.size.width + _shadowBleed * 2) * request.bakeScale).ceil();
+    final pixelHeight =
+        ((request.size.height + _shadowBleed * 2) * request.bakeScale).ceil();
+    if (pixelWidth <= 0 || pixelHeight <= 0) return;
+
+    ui.Image? nextImage;
+    final recorder = ui.PictureRecorder();
+    try {
+      final canvas = Canvas(recorder);
+      canvas.scale(request.bakeScale);
+      canvas.translate(_shadowBleed, _shadowBleed);
+      request.painter.paint(canvas, request.size);
+      final picture = recorder.endRecording();
+      try {
+        nextImage = picture.toImageSync(pixelWidth, pixelHeight);
+      } finally {
+        picture.dispose();
+      }
+    } catch (e) {
+      debugPrint('PsaligrafiShadowboxCard bake failed (using live paint): $e');
+      return;
+    }
+
+    final previous = _bakedImage;
+    setState(() {
+      _bakedKey = request.key;
+      _bakedImage = nextImage;
+      _bakedScale = request.bakeScale;
+    });
+    if (previous != null) {
+      _deferDisposeImage(previous);
+    }
   }
 
   @override
   void dispose() {
+    _cancelPendingBake();
+    _bakedImage?.dispose();
+    _bakedImage = null;
+    _bakedKey = null;
+    _flushPendingDisposeImages();
     final shaders = _layerShaders;
     if (shaders != null) {
       for (final shader in shaders) {
@@ -444,10 +578,6 @@ final class _PsaligrafiShadowboxCardState
         final useSplitLayout =
             widget.artworkLayout == PsaligrafiArtworkLayout.editorialSplit &&
             width >= 580.0;
-        final hasBackdropArt =
-            widget.artworkLayout != PsaligrafiArtworkLayout.none &&
-            _artworkImage != null &&
-            _watercolorShader != null;
 
         // Compute non-overlapping editorial typography & watercolor plate rects.
         final Rect textStageRect;
@@ -512,29 +642,71 @@ final class _PsaligrafiShadowboxCardState
             ? palette.overlineColor
             : Color.lerp(palette.overlineColor, const Color(0xFF39435E), 0.45)!;
 
-        // When text sits directly over a centered watercolor watermark (e.g. on
-        // compact phone widths), add a gentle cotton-paper halo so dark serif
-        // typography stays crisp even over rich earthy roots or crimson fruit.
-        final List<Shadow>? textHalo = (!useSplitLayout && hasBackdropArt)
-            ? [
-                Shadow(
-                  color:
-                      (light.isDay
-                              ? palette.backplate
-                              : const Color(0xFF9EAAC2))
-                          .withValues(alpha: 0.92),
-                  blurRadius: 10.0,
-                ),
-                Shadow(
-                  color:
-                      (light.isDay
-                              ? palette.backplate
-                              : const Color(0xFF9EAAC2))
-                          .withValues(alpha: 0.72),
-                  blurRadius: 4.0,
-                ),
-              ]
-            : null;
+        final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 3.0);
+        final totalLogicalW = size.width + _shadowBleed * 2;
+        final totalLogicalH = size.height + _shadowBleed * 2;
+        final maxScaleForCap =
+            _maxBakeDimensionPx / math.max(totalLogicalW, totalLogicalH);
+        final bakeScale = math.min(dpr, maxScaleForCap).clamp(1.0, 3.0);
+
+        final effectiveArtworkImage =
+            widget.artworkLayout == PsaligrafiArtworkLayout.none
+            ? null
+            : _artworkImage;
+
+        final _PsaligrafiBakeKey bakeKey = (
+          width: size.width.round(),
+          height: size.height.round(),
+          scaleKey: (bakeScale * 100).round(),
+          quality: info.quality,
+          isGrayDay: info.isGrayDay,
+          isDay: light.isDay,
+          qLx: (light.lx * 100).round(),
+          qLy: (light.ly * 100).round(),
+          qLz: (light.lz * 100).round(),
+          qDaylight: (light.daylightFactor * 100).round(),
+          lightColorValue: light.lightColor.toARGB32(),
+          artworkLayout: widget.artworkLayout,
+          useSplitLayout: useSplitLayout,
+          hasPaperShaders: _layerShaders != null,
+          hasWatercolorShader: _watercolorShader != null,
+          artworkImageId: effectiveArtworkImage == null
+              ? 0
+              : identityHashCode(effectiveArtworkImage),
+        );
+
+        final CustomPainter activePainter;
+        final cachedBaked = _bakedImage;
+        if (cachedBaked != null && _bakedKey == bakeKey) {
+          _cancelPendingBake();
+          activePainter = _BakedPsaligrafiPainter(
+            image: cachedBaked,
+            logicalBleed: _shadowBleed,
+            bakeScale: _bakedScale,
+          );
+        } else {
+          final livePainter = _PsaligrafiPainter(
+            geometry: geometry,
+            palette: palette,
+            light: light,
+            layerShaders: _layerShaders,
+            watercolorShader: _watercolorShader,
+            artworkImage: effectiveArtworkImage,
+            artworkLayout: widget.artworkLayout,
+            artworkRect: artworkRect,
+            artworkSpec: artSpec,
+            useSplitLayout: useSplitLayout,
+          );
+          _scheduleBake(
+            _PendingBakeRequest(
+              key: bakeKey,
+              painter: livePainter,
+              size: size,
+              bakeScale: bakeScale,
+            ),
+          );
+          activePainter = livePainter;
+        }
 
         return RepaintBoundary(
           child: SizedBox(
@@ -543,27 +715,11 @@ final class _PsaligrafiShadowboxCardState
             child: Stack(
               fit: StackFit.expand,
               children: [
-                RepaintBoundary(
-                  child: CustomPaint(
-                    isComplex: true,
-                    willChange: false,
-                    size: size,
-                    painter: _PsaligrafiPainter(
-                      geometry: geometry,
-                      palette: palette,
-                      light: light,
-                      layerShaders: _layerShaders,
-                      watercolorShader: _watercolorShader,
-                      artworkImage:
-                          widget.artworkLayout == PsaligrafiArtworkLayout.none
-                          ? null
-                          : _artworkImage,
-                      artworkLayout: widget.artworkLayout,
-                      artworkRect: artworkRect,
-                      artworkSpec: artSpec,
-                      useSplitLayout: useSplitLayout,
-                    ),
-                  ),
+                CustomPaint(
+                  isComplex: true,
+                  willChange: false,
+                  size: size,
+                  painter: activePainter,
                 ),
                 // Editorial typography inside the recessed cream paper stage.
                 Positioned.fromRect(
@@ -599,7 +755,6 @@ final class _PsaligrafiShadowboxCardState
                                 fontWeight: FontWeight.w700,
                                 letterSpacing: isCompact ? 3.8 : 4.8,
                                 color: overlineColor,
-                                shadows: textHalo,
                               ),
                             ),
                             SizedBox(height: isCompact ? 4.0 : 5.0),
@@ -617,7 +772,6 @@ final class _PsaligrafiShadowboxCardState
                                 height: 0.98,
                                 letterSpacing: isCompact ? 2.4 : 3.2,
                                 color: inkColor,
-                                shadows: textHalo,
                               ),
                             ),
                             if (widget.showSubtitle &&
@@ -635,7 +789,6 @@ final class _PsaligrafiShadowboxCardState
                                   fontWeight: FontWeight.w600,
                                   height: 1.22,
                                   color: inkColor.withValues(alpha: 0.84),
-                                  shadows: textHalo,
                                 ),
                               ),
                             ],
@@ -651,6 +804,85 @@ final class _PsaligrafiShadowboxCardState
         );
       },
     );
+  }
+}
+
+/// Structural cache key for an offscreen baked shadowbox [ui.Image].
+typedef _PsaligrafiBakeKey = ({
+  int width,
+  int height,
+  int scaleKey,
+  PlantQuality quality,
+  bool isGrayDay,
+  bool isDay,
+  int qLx,
+  int qLy,
+  int qLz,
+  int qDaylight,
+  int lightColorValue,
+  PsaligrafiArtworkLayout artworkLayout,
+  bool useSplitLayout,
+  bool hasPaperShaders,
+  bool hasWatercolorShader,
+  int artworkImageId,
+});
+
+/// Pending offscreen bake parameters captured during layout.
+final class _PendingBakeRequest {
+  final _PsaligrafiBakeKey key;
+  final _PsaligrafiPainter painter;
+  final Size size;
+  final double bakeScale;
+
+  const _PendingBakeRequest({
+    required this.key,
+    required this.painter,
+    required this.size,
+    required this.bakeScale,
+  });
+}
+
+/// Lightweight painter that composites a pre-baked [ui.Image] of the entire
+/// shadowbox (drop shadow, cotton-paper shaders, watercolor plate, and cast
+/// shadows) in a single `drawImageRect` call with zero per-frame blurs or
+/// fragment shader invocations.
+final class _BakedPsaligrafiPainter extends CustomPainter {
+  static final Paint _blitPaint = Paint()
+    ..filterQuality = FilterQuality.low
+    ..isAntiAlias = true;
+
+  final ui.Image image;
+  final double logicalBleed;
+  final double bakeScale;
+
+  const _BakedPsaligrafiPainter({
+    required this.image,
+    required this.logicalBleed,
+    required this.bakeScale,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final src = Rect.fromLTWH(
+      0,
+      0,
+      image.width.toDouble(),
+      image.height.toDouble(),
+    );
+    final dst = Rect.fromLTWH(
+      -logicalBleed,
+      -logicalBleed,
+      image.width / bakeScale,
+      image.height / bakeScale,
+    );
+    canvas.drawImageRect(image, src, dst, _blitPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _BakedPsaligrafiPainter oldDelegate) {
+    return !identical(oldDelegate.image, image) ||
+        oldDelegate.logicalBleed != logicalBleed ||
+        oldDelegate.bakeScale != bakeScale;
   }
 }
 
@@ -1455,6 +1687,36 @@ final class _PsaligrafiPainter extends CustomPainter {
         ..shader = shader
         ..isAntiAlias = true,
     );
+
+    // When centered editorial typography sits directly over the watercolor
+    // plate, bake a soft radial cotton-paper clarity cushion into the backplate
+    // instead of applying live per-frame blurred Text Shadows during scrolling.
+    if (!useSplitLayout) {
+      final cushionColor = light.isDay
+          ? palette.backplate
+          : Color.lerp(palette.backplate, const Color(0xFF9EAAC2), 0.55)!;
+      final center = geometry.safeTextRect.center;
+      final rx = geometry.safeTextRect.width * 0.56;
+      final ry = geometry.safeTextRect.height * 0.62;
+      if (rx > 0 && ry > 0) {
+        canvas.save();
+        canvas.translate(center.dx, center.dy);
+        canvas.scale(1.0, ry / rx);
+        final cushionPaint = Paint()
+          ..shader = ui.Gradient.radial(
+            Offset.zero,
+            rx,
+            [
+              cushionColor.withValues(alpha: 0.44),
+              cushionColor.withValues(alpha: 0.22),
+              cushionColor.withValues(alpha: 0.0),
+            ],
+            const [0.0, 0.56, 1.0],
+          );
+        canvas.drawCircle(Offset.zero, rx, cushionPaint);
+        canvas.restore();
+      }
+    }
   }
 
   @override

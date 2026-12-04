@@ -263,5 +263,131 @@ void main() {
         expect(tester.getSize(cardFinder).width, closeTo(1024 - 32, 1.0));
       },
     );
+
+    testWidgets(
+      'bakes shadowbox backdrop to a cached image and debounces updates cleanly',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(900, 600);
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        String activePainterName() {
+          final customPaint = tester.widget<CustomPaint>(
+            find.descendant(
+              of: find.byType(PsaligrafiShadowboxCard),
+              matching: find.byType(CustomPaint),
+            ),
+          );
+          return customPaint.painter.runtimeType.toString();
+        }
+
+        final morning = DateTime(2026, 6, 14, 9, 0);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 820,
+                child: PsaligrafiShadowboxCard(
+                  info: _sampleInfo(quality: PlantQuality.leaf),
+                  selectedTime: morning,
+                  artworkLayout: PsaligrafiArtworkLayout.none,
+                ),
+              ),
+            ),
+          ),
+        );
+        // Let async shader resolution and immediate post-frame initial bake settle.
+        await tester.pumpAndSettle();
+        expect(activePainterName(), '_BakedPsaligrafiPainter');
+
+        // Switching element immediately renders live (never stale), then re-bakes after debounce.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 820,
+                child: PsaligrafiShadowboxCard(
+                  info: _sampleInfo(quality: PlantQuality.fruit),
+                  selectedTime: morning,
+                  artworkLayout: PsaligrafiArtworkLayout.none,
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(activePainterName(), '_PsaligrafiPainter');
+
+        // Debounce timer (150ms) fires and re-bakes cleanly.
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump();
+        expect(activePainterName(), '_BakedPsaligrafiPainter');
+
+        // Switching again and unmounting mid-debounce must cancel timer & dispose cleanly.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 820,
+                child: PsaligrafiShadowboxCard(
+                  info: _sampleInfo(quality: PlantQuality.root),
+                  selectedTime: morning,
+                  artworkLayout: PsaligrafiArtworkLayout.none,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 250));
+      },
+    );
+
+    testWidgets(
+      'holds off baking until centeredPlate botanical artwork settles, then bakes',
+      (tester) async {
+        tester.view.devicePixelRatio = 2.0;
+        tester.view.physicalSize = const Size(1600, 1200);
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        String activePainterName() {
+          final customPaint = tester.widget<CustomPaint>(
+            find.descendant(
+              of: find.byType(PsaligrafiShadowboxCard),
+              matching: find.byType(CustomPaint),
+            ),
+          );
+          return customPaint.painter.runtimeType.toString();
+        }
+
+        final morning = DateTime(2026, 6, 14, 10, 0);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 760,
+                child: PsaligrafiShadowboxCard(
+                  info: _sampleInfo(quality: PlantQuality.flower),
+                  selectedTime: morning,
+                  artworkLayout: PsaligrafiArtworkLayout.centeredPlate,
+                ),
+              ),
+            ),
+          ),
+        );
+        // On the very first frame before artwork & post-frame bake settle,
+        // live painter renders cleanly without blanking.
+        expect(activePainterName(), '_PsaligrafiPainter');
+
+        // Wait for async artwork decode + post-frame bake to complete.
+        await tester.pumpAndSettle();
+        expect(activePainterName(), '_BakedPsaligrafiPainter');
+      },
+    );
   });
 }
