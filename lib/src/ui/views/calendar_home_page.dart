@@ -319,9 +319,25 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
   }
 
   void _syncLighting(CalendarInfo? info, DateTime cardTime) {
-    final elementColor = info != null
-        ? GoetheanPalette.getColor(info.quality)
-        : GoetheanPalette.leafWater;
+    final Color elementColor;
+    if (info == null) {
+      elementColor = GoetheanPalette.leafWater;
+    } else if (!info.isGrayDay &&
+        info.transitionEnvelope != null &&
+        info.transitionEnvelope!.isTransition &&
+        info.transitionEnvelope!.fromQuality !=
+            info.transitionEnvelope!.toQuality &&
+        info.transitionEnvelope!.fromQuality != PlantQuality.none &&
+        info.transitionEnvelope!.toQuality != PlantQuality.none) {
+      final env = info.transitionEnvelope!;
+      elementColor = Color.lerp(
+        GoetheanPalette.getColor(env.fromQuality),
+        GoetheanPalette.getColor(env.toQuality),
+        env.progress.clamp(0.0, 1.0),
+      )!;
+    } else {
+      elementColor = GoetheanPalette.getColor(info.quality);
+    }
     _elementColorNotifier.value = elementColor;
     final lighting = info != null
         ? DiurnalSolarLighting.compute(cardTime, info)
@@ -330,25 +346,25 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
   }
 
   void _updateInfo(DateTime time, {bool immediate = false}) {
-    final bucket = time.millisecondsSinceEpoch ~/ 900000; // 15-minute bucket
-    if (!immediate &&
-        _lastInfoBucket == bucket &&
-        _infoNotifier.value != null) {
+    final prevInfo = _infoNotifier.value;
+    final inTransition = prevInfo?.transitionEnvelope?.isTransition ?? false;
+    // Use 5-minute buckets while inside a cusp transition so scrubbing across
+    // a ~2.7-hour boundary smoothly morphs the papercut; use 15-minute buckets
+    // on stable stretches.
+    final bucketMs = inTransition ? 300000 : 900000;
+    final bucketStartMs = (time.millisecondsSinceEpoch ~/ bucketMs) * bucketMs;
+    if (!immediate && _lastInfoBucket == bucketStartMs && prevInfo != null) {
       return;
     }
-    _lastInfoBucket = bucket;
+    _lastInfoBucket = bucketStartMs;
     final hourBucket = time.millisecondsSinceEpoch ~/ 3600000;
     final hourChanged = _lastInfoHourBucket != hourBucket;
     _lastInfoHourBucket = hourBucket;
 
     final queryTime = immediate
         ? time
-        : DateTime.fromMillisecondsSinceEpoch(
-            bucket * 900000,
-            isUtc: time.isUtc,
-          );
+        : DateTime.fromMillisecondsSinceEpoch(bucketStartMs, isUtc: time.isUtc);
     try {
-      final prevInfo = _infoNotifier.value;
       final info = algo.getCalendarInfo(
         queryTime,
         widget.ephemeris,
@@ -356,6 +372,12 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
         latitude: _latNotifier.value,
         longitude: _lonNotifier.value,
       );
+      final prevEnv = prevInfo?.transitionEnvelope;
+      final nextEnv = info.transitionEnvelope;
+      final transitionProgressChanged =
+          (nextEnv?.isTransition ?? false) &&
+          ((prevEnv?.progress ?? -1.0) - (nextEnv?.progress ?? -1.0)).abs() >=
+              0.025;
       final transitionOccurred =
           prevInfo != null &&
           (prevInfo.quality != info.quality ||
@@ -368,10 +390,10 @@ final class _CalendarHomePageState extends State<CalendarHomePage> {
               prevInfo.sapFlow != info.sapFlow ||
               prevInfo.vitality != info.vitality ||
               prevInfo.isMoonAscending != info.isMoonAscending ||
-              prevInfo.transitionEnvelope?.isTransition !=
-                  info.transitionEnvelope?.isTransition ||
-              prevInfo.transitionEnvelope?.toQuality !=
-                  info.transitionEnvelope?.toQuality);
+              prevEnv?.isTransition != nextEnv?.isTransition ||
+              prevEnv?.fromQuality != nextEnv?.fromQuality ||
+              prevEnv?.toQuality != nextEnv?.toQuality ||
+              transitionProgressChanged);
 
       if (immediate || prevInfo == null || hourChanged || transitionOccurred) {
         _infoNotifier.value = info;

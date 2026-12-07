@@ -13,6 +13,7 @@ CalendarInfo _sampleInfo({
   bool isSpecial = false,
   String message = '',
   bool isMoonAscending = true,
+  TransitionEnvelope? transitionEnvelope,
 }) {
   return CalendarInfo(
     quality: quality,
@@ -28,6 +29,7 @@ CalendarInfo _sampleInfo({
       isWaxing: true,
     ),
     planets: const [],
+    transitionEnvelope: transitionEnvelope,
   );
 }
 
@@ -114,7 +116,7 @@ void main() {
             ),
           ),
         );
-        await tester.pump();
+        await tester.pumpAndSettle();
 
         expect(find.text(expectedOverline), findsOneWidget);
         expect(find.text(expectedTitle), findsOneWidget);
@@ -303,7 +305,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(activePainterName(), '_BakedPsaligrafiPainter');
 
-        // Switching element immediately renders live (never stale), then re-bakes after debounce.
+        // Switching element immediately renders live (never stale), stays live
+        // through the 780ms organic morph animation, then re-bakes after debounce.
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
@@ -320,7 +323,13 @@ void main() {
         );
         expect(activePainterName(), '_PsaligrafiPainter');
 
-        // Debounce timer (150ms) fires and re-bakes cleanly.
+        // Mid-morph (300ms): must remain live so animation avoids toImageSync stalls.
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(activePainterName(), '_PsaligrafiPainter');
+
+        // Finish the 780ms morph + 150ms post-settle debounce -> re-bakes cleanly.
+        await tester.pump(const Duration(milliseconds: 520));
+        await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
         await tester.pump();
         expect(activePainterName(), '_BakedPsaligrafiPainter');
@@ -544,5 +553,402 @@ void main() {
       expect(crossDayTransit.ly, lessThan(-0.85));
       expect(crossDayTransit.moonlightStrength, closeTo(1.0, 0.02));
     });
+
+    test(
+      'computes staggered depth-wave botanical morph growth monotonically',
+      () {
+        final start = PsaligrafiShadowboxCard.debugComputeMorphGrowth(0.0);
+        final end = PsaligrafiShadowboxCard.debugComputeMorphGrowth(1.0);
+        for (int k = 0; k < 5; k++) {
+          expect(start.fromGrowth[k], closeTo(1.0, 1e-6));
+          expect(start.toGrowth[k], closeTo(0.0, 1e-6));
+          expect(end.fromGrowth[k], closeTo(0.0, 1e-6));
+          expect(end.toGrowth[k], closeTo(1.0, 1e-6));
+        }
+
+        // Innermost sheet (k = 4) leads outermost canopy (k = 0).
+        final early = PsaligrafiShadowboxCard.debugComputeMorphGrowth(0.35);
+        expect(early.fromGrowth[4], lessThan(early.fromGrowth[0]));
+        expect(early.toGrowth[4], greaterThan(early.toGrowth[0]));
+
+        // Midpoint keeps a rich botanical duet rather than an empty cut gap.
+        final mid = PsaligrafiShadowboxCard.debugComputeMorphGrowth(0.50);
+        expect(mid.fromGrowth[2], greaterThan(0.50));
+        expect(mid.toGrowth[2], greaterThan(0.50));
+
+        // Monotonic across the entire 0.0..1.0 transition for every sheet.
+        var prev = start;
+        for (int i = 1; i <= 40; i++) {
+          final next = PsaligrafiShadowboxCard.debugComputeMorphGrowth(
+            i / 40.0,
+          );
+          for (int k = 0; k < 5; k++) {
+            expect(
+              next.fromGrowth[k],
+              lessThanOrEqualTo(prev.fromGrowth[k] + 1e-9),
+            );
+            expect(
+              next.toGrowth[k],
+              greaterThanOrEqualTo(prev.toGrowth[k] - 1e-9),
+            );
+          }
+          prev = next;
+        }
+      },
+    );
+
+    testWidgets(
+      'morphs continuously across astronomical cusp TransitionEnvelope and settles cleanly',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(900, 600);
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        String activePainterName() {
+          final customPaint = tester.widget<CustomPaint>(
+            find.descendant(
+              of: find.byType(PsaligrafiShadowboxCard),
+              matching: find.byType(CustomPaint),
+            ),
+          );
+          return customPaint.painter.runtimeType.toString();
+        }
+
+        final morning = DateTime(2026, 6, 14, 10, 0);
+
+        Future<void> pumpCusp(double progress) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 820,
+                  child: PsaligrafiShadowboxCard(
+                    info: _sampleInfo(
+                      quality: progress < 0.5
+                          ? PlantQuality.leaf
+                          : PlantQuality.fruit,
+                      transitionEnvelope: TransitionEnvelope(
+                        isTransition: true,
+                        fromQuality: PlantQuality.leaf,
+                        toQuality: PlantQuality.fruit,
+                        progress: progress,
+                        description: 'Transitioning from Leaf to Fruit',
+                        distanceToBoundary: (0.5 - progress).abs() * 1.5,
+                      ),
+                    ),
+                    selectedTime: morning,
+                    artworkLayout: PsaligrafiArtworkLayout.none,
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        await pumpCusp(0.20);
+        await tester.pump();
+        expect(find.text('WATER → FIRE'), findsOneWidget);
+        expect(find.text('LEAF → FRUIT'), findsOneWidget);
+        expect(
+          find.text('Cusp transition · 20% · Ascending moon'),
+          findsOneWidget,
+        );
+
+        await pumpCusp(0.48);
+        await tester.pump();
+        expect(find.text('WATER → FIRE'), findsOneWidget);
+        expect(find.text('LEAF → FRUIT'), findsOneWidget);
+        expect(
+          find.text('Cusp transition · 48% · Ascending moon'),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+
+        // Pausing mid-cusp still bakes the hybrid morphed frame after debounce.
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump();
+        expect(activePainterName(), '_BakedPsaligrafiPainter');
+
+        // Exiting the cusp forward at 0.30 continues smoothly from morphT == 0.30
+        // with zero discontinuity on any sheet.
+        await pumpCusp(0.30);
+        await tester.pump();
+        final beforeExitForward = PsaligrafiShadowboxCard.debugMorphStateOf(
+          tester.element(find.byType(PsaligrafiShadowboxCard)),
+        )!;
+        expect(beforeExitForward.morphT, closeTo(0.30, 1e-6));
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 820,
+                child: PsaligrafiShadowboxCard(
+                  info: _sampleInfo(quality: PlantQuality.fruit),
+                  selectedTime: morning,
+                  artworkLayout: PsaligrafiArtworkLayout.none,
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(activePainterName(), '_PsaligrafiPainter');
+        final afterExitForward = PsaligrafiShadowboxCard.debugMorphStateOf(
+          tester.element(find.byType(PsaligrafiShadowboxCard)),
+        )!;
+        expect(afterExitForward.fromQuality, PlantQuality.leaf);
+        expect(afterExitForward.toQuality, PlantQuality.fruit);
+        expect(
+          afterExitForward.morphT,
+          closeTo(beforeExitForward.morphT, 1e-6),
+        );
+        for (int k = 0; k < 5; k++) {
+          expect(
+            afterExitForward.fromGrowth[k],
+            closeTo(beforeExitForward.fromGrowth[k], 1e-6),
+          );
+          expect(
+            afterExitForward.toGrowth[k],
+            closeTo(beforeExitForward.toGrowth[k], 1e-6),
+          );
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('FIRE'), findsOneWidget);
+        expect(find.text('FRUIT DAY'), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump();
+        expect(activePainterName(), '_BakedPsaligrafiPainter');
+
+        // Re-enter cusp at 0.30 and exit BACKWARD to Leaf: endpoints stay fixed
+        // and morphT rewinds from 0.30 -> 0.0 with zero jump on any sheet.
+        await pumpCusp(0.30);
+        await tester.pump();
+        final beforeExitBack = PsaligrafiShadowboxCard.debugMorphStateOf(
+          tester.element(find.byType(PsaligrafiShadowboxCard)),
+        )!;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 820,
+                child: PsaligrafiShadowboxCard(
+                  info: _sampleInfo(quality: PlantQuality.leaf),
+                  selectedTime: morning,
+                  artworkLayout: PsaligrafiArtworkLayout.none,
+                ),
+              ),
+            ),
+          ),
+        );
+        final afterExitBack = PsaligrafiShadowboxCard.debugMorphStateOf(
+          tester.element(find.byType(PsaligrafiShadowboxCard)),
+        )!;
+        expect(afterExitBack.fromQuality, PlantQuality.leaf);
+        expect(afterExitBack.toQuality, PlantQuality.fruit);
+        expect(afterExitBack.morphT, closeTo(beforeExitBack.morphT, 1e-6));
+        for (int k = 0; k < 5; k++) {
+          expect(
+            afterExitBack.fromGrowth[k],
+            closeTo(beforeExitBack.fromGrowth[k], 1e-6),
+          );
+          expect(
+            afterExitBack.toGrowth[k],
+            closeTo(beforeExitBack.toGrowth[k], 1e-6),
+          );
+        }
+        await tester.pump(const Duration(milliseconds: 80));
+        final midExitBack = PsaligrafiShadowboxCard.debugMorphStateOf(
+          tester.element(find.byType(PsaligrafiShadowboxCard)),
+        )!;
+        expect(midExitBack.morphT, lessThan(afterExitBack.morphT));
+        await tester.pumpAndSettle();
+        expect(find.text('WATER'), findsOneWidget);
+        expect(find.text('LEAF DAY'), findsOneWidget);
+
+        // Exiting a cusp directly to an unrelated third quality still morphs
+        // smoothly (does not collapse when resetting controller value to 0).
+        await pumpCusp(0.30);
+        await tester.pump();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 820,
+                child: PsaligrafiShadowboxCard(
+                  info: _sampleInfo(quality: PlantQuality.root),
+                  selectedTime: morning,
+                  artworkLayout: PsaligrafiArtworkLayout.none,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 350));
+        final thirdMid = PsaligrafiShadowboxCard.debugMorphStateOf(
+          tester.element(find.byType(PsaligrafiShadowboxCard)),
+        )!;
+        expect(thirdMid.fromQuality, PlantQuality.leaf);
+        expect(thirdMid.toQuality, PlantQuality.root);
+        expect(thirdMid.morphT, inExclusiveRange(0.1, 0.9));
+        await tester.pumpAndSettle();
+        expect(find.text('EARTH'), findsOneWidget);
+        expect(find.text('ROOT DAY'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'morphs cleanly across consecutive jumps in a row without snapping',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(900, 600);
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final morning = DateTime(2026, 6, 14, 10, 0);
+
+        Widget buildCard(PlantQuality quality) {
+          return MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 820,
+                child: PsaligrafiShadowboxCard(
+                  info: _sampleInfo(quality: quality),
+                  selectedTime: morning,
+                  artworkLayout: PsaligrafiArtworkLayout.none,
+                ),
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(buildCard(PlantQuality.root));
+        await tester.pumpAndSettle();
+
+        // Jump 1: Root -> Flower
+        await tester.pumpWidget(buildCard(PlantQuality.flower));
+        await tester.pump(const Duration(milliseconds: 350));
+        final jump1 = PsaligrafiShadowboxCard.debugMorphStateOf(
+          tester.element(find.byType(PsaligrafiShadowboxCard)),
+        )!;
+        expect(jump1.fromQuality, PlantQuality.root);
+        expect(jump1.toQuality, PlantQuality.flower);
+        expect(jump1.morphT, inExclusiveRange(0.1, 0.9));
+        await tester.pumpAndSettle();
+        expect(find.text('FLOWER DAY'), findsOneWidget);
+
+        // Jump 2: Flower -> Leaf (previously snapped when value=0 fired dismissed)
+        await tester.pumpWidget(buildCard(PlantQuality.leaf));
+        await tester.pump(const Duration(milliseconds: 350));
+        final jump2 = PsaligrafiShadowboxCard.debugMorphStateOf(
+          tester.element(find.byType(PsaligrafiShadowboxCard)),
+        )!;
+        expect(jump2.fromQuality, PlantQuality.flower);
+        expect(jump2.toQuality, PlantQuality.leaf);
+        expect(jump2.morphT, inExclusiveRange(0.1, 0.9));
+        await tester.pumpAndSettle();
+        expect(find.text('LEAF DAY'), findsOneWidget);
+
+        // Jump 3: Leaf -> Fruit
+        await tester.pumpWidget(buildCard(PlantQuality.fruit));
+        await tester.pump(const Duration(milliseconds: 350));
+        final jump3 = PsaligrafiShadowboxCard.debugMorphStateOf(
+          tester.element(find.byType(PsaligrafiShadowboxCard)),
+        )!;
+        expect(jump3.fromQuality, PlantQuality.leaf);
+        expect(jump3.toQuality, PlantQuality.fruit);
+        expect(jump3.morphT, inExclusiveRange(0.1, 0.9));
+        await tester.pumpAndSettle();
+        expect(find.text('FRUIT DAY'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'reverses mid-morph smoothly without sheet pops and honors morphDuration: Duration.zero',
+      (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(900, 600);
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final morning = DateTime(2026, 6, 14, 10, 0);
+
+        Widget buildCard(
+          PlantQuality quality, {
+          Duration morphDuration = const Duration(milliseconds: 780),
+        }) {
+          return MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 820,
+                child: PsaligrafiShadowboxCard(
+                  info: _sampleInfo(quality: quality),
+                  selectedTime: morning,
+                  artworkLayout: PsaligrafiArtworkLayout.none,
+                  morphDuration: morphDuration,
+                ),
+              ),
+            ),
+          );
+        }
+
+        await tester.pumpWidget(buildCard(PlantQuality.root));
+        await tester.pumpAndSettle();
+        expect(find.text('ROOT DAY'), findsOneWidget);
+
+        // Start Root -> Flower morph, then reverse back to Root halfway through.
+        await tester.pumpWidget(buildCard(PlantQuality.flower));
+        await tester.pump(const Duration(milliseconds: 350));
+        final beforeReverse = PsaligrafiShadowboxCard.debugMorphStateOf(
+          tester.element(find.byType(PsaligrafiShadowboxCard)),
+        )!;
+        expect(beforeReverse.fromQuality, PlantQuality.root);
+        expect(beforeReverse.toQuality, PlantQuality.flower);
+        expect(beforeReverse.morphT, inExclusiveRange(0.1, 0.9));
+
+        await tester.pumpWidget(buildCard(PlantQuality.root));
+        final rightAfterReverse = PsaligrafiShadowboxCard.debugMorphStateOf(
+          tester.element(find.byType(PsaligrafiShadowboxCard)),
+        )!;
+        // Endpoints remain fixed and all 5 sheet growth values are C0 continuous.
+        expect(rightAfterReverse.fromQuality, PlantQuality.root);
+        expect(rightAfterReverse.toQuality, PlantQuality.flower);
+        expect(rightAfterReverse.morphT, closeTo(beforeReverse.morphT, 1e-6));
+        for (int k = 0; k < 5; k++) {
+          expect(
+            rightAfterReverse.fromGrowth[k],
+            closeTo(beforeReverse.fromGrowth[k], 1e-6),
+          );
+          expect(
+            rightAfterReverse.toGrowth[k],
+            closeTo(beforeReverse.toGrowth[k], 1e-6),
+          );
+        }
+
+        await tester.pump(const Duration(milliseconds: 120));
+        final rewinding = PsaligrafiShadowboxCard.debugMorphStateOf(
+          tester.element(find.byType(PsaligrafiShadowboxCard)),
+        )!;
+        expect(rewinding.morphT, lessThan(rightAfterReverse.morphT));
+        expect(tester.takeException(), isNull);
+        await tester.pumpAndSettle();
+        expect(find.text('EARTH'), findsOneWidget);
+        expect(find.text('ROOT DAY'), findsOneWidget);
+
+        // With Duration.zero, quality jumps switch immediately without morphing.
+        await tester.pumpWidget(
+          buildCard(PlantQuality.fruit, morphDuration: Duration.zero),
+        );
+        await tester.pump();
+        expect(find.text('FIRE'), findsOneWidget);
+        expect(find.text('FRUIT DAY'), findsOneWidget);
+      },
+    );
   });
 }

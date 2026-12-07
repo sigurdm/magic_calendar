@@ -49,13 +49,33 @@ final class _ElementCardsGalleryPageState
       PsaligrafiArtworkLayout.centeredPlate;
   int _selectedDiurnalIndex = 1; // 0=Morning, 1=Noon, 2=Evening, 3=Night
   bool _animate = true;
+  double _morphSlider =
+      0.0; // 0.0 = off, >0..1.0 = interactive cusp morph to next zodiac quality
+
+  static PlantQuality _nextZodiacQuality(PlantQuality q) {
+    switch (q) {
+      case PlantQuality.fruit:
+        return PlantQuality.root;
+      case PlantQuality.root:
+        return PlantQuality.flower;
+      case PlantQuality.flower:
+        return PlantQuality.leaf;
+      case PlantQuality.leaf:
+      case PlantQuality.none:
+        return PlantQuality.fruit;
+    }
+  }
 
   CalendarInfo _buildInfo({
     required PlantQuality quality,
     required String message,
+    double morphProgress = 0.0,
   }) {
+    final nextQuality = _nextZodiacQuality(quality);
+    final isMorphing = morphProgress > 0.001 && morphProgress < 0.999;
+    final resolvedQuality = morphProgress >= 0.5 ? nextQuality : quality;
     return CalendarInfo(
-      quality: quality,
+      quality: resolvedQuality,
       isSpecial: false,
       isGrayDay: false,
       message: message,
@@ -67,6 +87,16 @@ final class _ElementCardsGalleryPageState
         isWaxing: false,
       ),
       planets: [],
+      transitionEnvelope: isMorphing
+          ? TransitionEnvelope(
+              isTransition: true,
+              fromQuality: quality,
+              toQuality: nextQuality,
+              progress: morphProgress,
+              description:
+                  'Cusp transition from ${quality.displayName} to ${nextQuality.displayName}',
+            )
+          : null,
     );
   }
 
@@ -279,7 +309,10 @@ final class _ElementCardsGalleryPageState
                           selected: _comparisonElement == quality,
                           onSelected: (selected) {
                             if (selected) {
-                              setState(() => _comparisonElement = quality);
+                              setState(() {
+                                _comparisonElement = quality;
+                                _morphSlider = 0.0;
+                              });
                             }
                           },
                         ),
@@ -344,6 +377,36 @@ final class _ElementCardsGalleryPageState
                               }
                             },
                           ),
+                      ],
+                      if (_mode == GalleryDisplayMode.psaligrafiAdaptive) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          'Cusp Morph (${_comparisonElement.displayName} → ${_nextZodiacQuality(_comparisonElement).displayName}): ',
+                          style: GoogleFonts.outfit(
+                            color: Colors.white70,
+                            fontSize: 13,
+                          ),
+                        ),
+                        SizedBox(
+                          width: 150,
+                          child: SliderTheme(
+                            data: SliderTheme.of(context).copyWith(
+                              trackHeight: 3,
+                              thumbShape: const RoundSliderThumbShape(
+                                enabledThumbRadius: 6,
+                              ),
+                              overlayShape: const RoundSliderOverlayShape(
+                                overlayRadius: 12,
+                              ),
+                            ),
+                            child: Slider(
+                              value: _morphSlider,
+                              onChanged: (v) {
+                                setState(() => _morphSlider = v);
+                              },
+                            ),
+                          ),
+                        ),
                       ],
                       if (_mode == GalleryDisplayMode.diurnalSunCycle) ...[
                         const SizedBox(width: 8),
@@ -424,6 +487,7 @@ final class _ElementCardsGalleryPageState
                           info: _buildInfo(
                             quality: _comparisonElement,
                             message: '',
+                            morphProgress: _morphSlider,
                           ),
                           selectedTime:
                               diurnalVariants[_selectedDiurnalIndex].$1,
