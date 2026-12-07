@@ -12,6 +12,24 @@ import '../../services/ephemeris_service.dart';
 import '../theme/goethean_palette.dart';
 import '../theme/system_font_cache.dart';
 
+/// Sky condition categories rendered in the weather band of [InfiniteTimelinePainter].
+enum TimelineSkyCondition {
+  /// Clear or mostly clear daytime sky (`cloudCover <= 25%`).
+  clearDay,
+
+  /// Clear or mostly clear nighttime sky (`cloudCover <= 25%`).
+  clearNight,
+
+  /// Partly cloudy daytime sky (`25% < cloudCover <= 75%`, or light sunshower).
+  partlyCloudyDay,
+
+  /// Partly cloudy nighttime sky (`25% < cloudCover <= 75%`, or light shower).
+  partlyCloudyNight,
+
+  /// Overcast sky (`cloudCover > 75%`).
+  overcast,
+}
+
 /// CustomPainter for rendering an interactive infinite timeline of celestial and weather events.
 final class InfiniteTimelinePainter extends CustomPainter {
   static final DateFormat _dayLabelFormat = DateFormat('EEE, MMM d');
@@ -134,6 +152,19 @@ final class InfiniteTimelinePainter extends CustomPainter {
     ..strokeWidth = 1.0
     ..style = PaintingStyle.stroke;
 
+  static const double _tempRowY = 65.0;
+  static const double _tempRowHeight = 50.0;
+  static const double _tempRowBottom = _tempRowY + _tempRowHeight;
+  static const double _skyIconCenterY = _tempRowY + 10.5;
+  static const double _tempLabelMinY = _tempRowY + 18.0;
+  static const double _precipLabelY = _tempRowBottom - 11.5;
+  static const double _tempPlotTop = _tempRowY + 22.0;
+  static const double _tempPlotBottom = _tempRowBottom - 3.0;
+  static const double _windRowY = 115.0;
+  static const double _windRowHeight = 50.0;
+  static const double _minTempCelsius = -10.0;
+  static const double _maxTempCelsius = 35.0;
+
   static final Paint _tempBgPaint = Paint()
     ..color = const Color(0x1AD0E2FF)
     ..style = PaintingStyle.fill;
@@ -142,19 +173,240 @@ final class InfiniteTimelinePainter extends CustomPainter {
     ..color = const Color(0x0DE0E0E0)
     ..style = PaintingStyle.fill;
 
-  static final Paint _tempLinePaint = Paint()
-    ..color = Colors.orangeAccent.withValues(alpha: 0.3)
+  static final Paint _weatherRowDividerPaint = Paint()
+    ..color = const Color(0x18FFFFFF)
     ..strokeWidth = 1.0
     ..style = PaintingStyle.stroke;
 
+  static final Paint _sunGlowFillPaint = Paint()
+    ..style = PaintingStyle.fill
+    ..shader = ui.Gradient.linear(
+      const Offset(0, _tempRowY),
+      const Offset(0, _tempRowY + 36.0),
+      const <Color>[Color(0x5EFFD54F), Color(0x2EE5A93C), Color(0x00E5A93C)],
+      const <double>[0.0, 0.5, 1.0],
+    );
+
+  static final Paint _cloudCanopyFillPaint = Paint()
+    ..style = PaintingStyle.fill
+    ..shader = ui.Gradient.linear(
+      const Offset(0, _tempRowY),
+      const Offset(0, _tempRowY + 18.5),
+      const <Color>[Color(0x5CA8B7C9), Color(0x248A99AD)],
+      const <double>[0.0, 1.0],
+    );
+
+  static final Paint _cloudCanopyEdgePaint = Paint()
+    ..color = const Color(0x45CFDCEB)
+    ..strokeWidth = 0.9
+    ..style = PaintingStyle.stroke;
+
+  static final Paint _tempLinePaint = Paint()
+    ..color = Colors.orangeAccent.withValues(alpha: 0.55)
+    ..strokeWidth = 1.25
+    ..style = PaintingStyle.stroke;
+
   static final Paint _windLinePaint = Paint()
-    ..color = Colors.lightBlueAccent.withValues(alpha: 0.3)
+    ..color = Colors.lightBlueAccent.withValues(alpha: 0.35)
     ..strokeWidth = 1.0
     ..style = PaintingStyle.stroke;
 
   static final Paint _precipBarPaint = Paint()
     ..color = const Color(0xFF42A5F5)
     ..style = PaintingStyle.fill;
+
+  static final Paint _precipPillBgPaint = Paint()
+    ..color = const Color(0xBD161A22)
+    ..style = PaintingStyle.fill;
+
+  static const TextStyle _precipTextStyle8 = TextStyle(
+    fontFamily: 'Outfit',
+    color: Color(0xFFD6EEFF),
+    fontSize: 8,
+    fontWeight: FontWeight.w600,
+  );
+
+  static final Paint _skyIconShadowFillPaint = Paint()
+    ..color = const Color(0x66161310)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _skyIconShadowStrokePaint = Paint()
+    ..color = const Color(0x99161310)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.5
+    ..strokeJoin = StrokeJoin.round;
+
+  static final Paint _skySunGlowPaint = Paint()
+    ..color = const Color(0x3DFFD54F)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _skySunFillPaint = Paint()
+    ..color = const Color(0xFFFFCA28)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _skySunHighlightPaint = Paint()
+    ..color = const Color(0xFFFFF5B8)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _skySunRayPaint = Paint()
+    ..color = const Color(0xFFFFD54F)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.25
+    ..strokeCap = StrokeCap.round;
+
+  static final Paint _skyPartlySunRayPaint = Paint()
+    ..color = const Color(0xFFFFD54F)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.1
+    ..strokeCap = StrokeCap.round;
+
+  static final Paint _skyMoonFillPaint = Paint()
+    ..color = const Color(0xFFEDE0C4)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _skyStarPaint = Paint()
+    ..color = const Color(0xFFFFF8DC)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _skyPartlyDayCloudFillPaint = Paint()
+    ..color = const Color(0xFFEAF0F7)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _skyPartlyDayCloudStrokePaint = Paint()
+    ..color = const Color(0xFF9EB0C5)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 0.75
+    ..strokeJoin = StrokeJoin.round;
+
+  static final Paint _skyPartlyNightCloudFillPaint = Paint()
+    ..color = const Color(0xFFC5D0DE)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _skyPartlyNightCloudStrokePaint = Paint()
+    ..color = const Color(0xFF7D90A8)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 0.75
+    ..strokeJoin = StrokeJoin.round;
+
+  static final Paint _skyOvercastBackFillPaint = Paint()
+    ..color = const Color(0xFF8393A8)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _skyOvercastBackRainFillPaint = Paint()
+    ..color = const Color(0xFF6B7C93)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _skyOvercastBackStrokePaint = Paint()
+    ..color = const Color(0xFF5D6D82)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 0.7
+    ..strokeJoin = StrokeJoin.round;
+
+  static final Paint _skyOvercastFrontFillPaint = Paint()
+    ..color = const Color(0xFFC2CDD9)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _skyOvercastFrontRainFillPaint = Paint()
+    ..color = const Color(0xFFA0AFC2)
+    ..style = PaintingStyle.fill;
+
+  static final Paint _skyOvercastFrontStrokePaint = Paint()
+    ..color = const Color(0xFF77879C)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 0.8
+    ..strokeJoin = StrokeJoin.round;
+
+  static Path _buildCloudPath(double dx, double dy, double scale) {
+    double px(double x) => dx + x * scale;
+    double py(double y) => dy + y * scale;
+    return Path()
+      ..moveTo(px(-3.3), py(2.8))
+      ..lineTo(px(3.3), py(2.8))
+      ..cubicTo(px(5.4), py(2.8), px(5.6), py(-0.4), px(3.5), py(-0.8))
+      ..cubicTo(px(3.4), py(-3.4), px(0.2), py(-4.0), px(-1.2), py(-2.0))
+      ..cubicTo(px(-2.6), py(-2.7), px(-4.4), py(-1.5), px(-4.2), py(0.1))
+      ..cubicTo(px(-5.6), py(0.6), px(-5.2), py(2.8), px(-3.3), py(2.8))
+      ..close();
+  }
+
+  static Path _buildSunRaysPath({
+    required Offset center,
+    required List<double> anglesRad,
+    required double innerRadius,
+    required double cardinalOuterRadius,
+    required double diagonalOuterRadius,
+  }) {
+    final path = Path();
+    for (int i = 0; i < anglesRad.length; i++) {
+      final angle = anglesRad[i];
+      final outerRadius = i.isEven ? cardinalOuterRadius : diagonalOuterRadius;
+      final cosA = math.cos(angle);
+      final sinA = math.sin(angle);
+      path
+        ..moveTo(center.dx + cosA * innerRadius, center.dy + sinA * innerRadius)
+        ..lineTo(
+          center.dx + cosA * outerRadius,
+          center.dy + sinA * outerRadius,
+        );
+    }
+    return path;
+  }
+
+  static Path _buildCrescentPath(double dx, double dy, double scale) {
+    final top = Offset(dx + 0.4 * scale, dy - 3.88 * scale);
+    final bottom = Offset(dx + 0.4 * scale, dy + 3.88 * scale);
+    return Path()
+      ..moveTo(top.dx, top.dy)
+      ..arcToPoint(
+        bottom,
+        radius: Radius.circular(4.2 * scale),
+        largeArc: true,
+        clockwise: false,
+      )
+      ..arcToPoint(
+        top,
+        radius: Radius.circular(4.01 * scale),
+        largeArc: false,
+        clockwise: true,
+      )
+      ..close();
+  }
+
+  static final Path _skySunRaysPath = _buildSunRaysPath(
+    center: Offset.zero,
+    anglesRad: List<double>.generate(8, (i) => i * math.pi / 4.0),
+    innerRadius: 4.3,
+    cardinalOuterRadius: 6.3,
+    diagonalOuterRadius: 5.9,
+  );
+
+  static final Path _skyPartlySunRaysPath = _buildSunRaysPath(
+    center: const Offset(2.5, -2.1),
+    anglesRad: const <double>[
+      -0.75 * math.pi,
+      -0.5 * math.pi,
+      -0.25 * math.pi,
+      0.0,
+      0.16 * math.pi,
+    ],
+    innerRadius: 3.3,
+    cardinalOuterRadius: 5.0,
+    diagonalOuterRadius: 4.8,
+  );
+
+  static final Path _skyClearMoonPath = _buildCrescentPath(-0.4, 0.0, 1.0);
+  static final Path _skyPartlyMoonPath = _buildCrescentPath(2.4, -2.0, 0.72);
+  static final Path _skyPartlyCloudPath = _buildCloudPath(-0.8, 1.7, 0.95);
+  static final Path _skyOvercastBackCloudPath = _buildCloudPath(
+    1.6,
+    -1.1,
+    0.85,
+  );
+  static final Path _skyOvercastFrontCloudPath = _buildCloudPath(
+    -0.8,
+    1.6,
+    1.04,
+  );
 
   static final Paint _nowLinePaint = Paint()
     ..color = Colors.blueAccent
@@ -242,9 +494,292 @@ final class InfiniteTimelinePainter extends CustomPainter {
 
   static final Path _sharedHillPath = Path();
   static final Path _sharedArcPath = Path();
+  static final Path _sharedSunGlowPath = Path();
+  static final Path _sharedCloudFillPath = Path();
+  static final Path _sharedCloudEdgePath = Path();
   static final Path _sharedTempPath = Path();
   static final Path _sharedWindPath = Path();
   static final Path _sharedDiamondPath = Path();
+
+  /// Classifies a weather observation into a [TimelineSkyCondition] based on
+  /// [cloudCover] percentage (`0..100`), whether the sun is above the horizon
+  /// ([isDaytime]), and optional [precipitation] in millimeters.
+  static TimelineSkyCondition classifySkyCondition({
+    required double cloudCover,
+    required bool isDaytime,
+    double precipitation = 0.0,
+  }) {
+    final safeCloud = cloudCover.isFinite ? cloudCover.clamp(0.0, 100.0) : 0.0;
+    final hasPrecipitation = precipitation.isFinite && precipitation > 0.0;
+    if (safeCloud > 75.0) {
+      return TimelineSkyCondition.overcast;
+    }
+    if (safeCloud > 25.0 || hasPrecipitation) {
+      return isDaytime
+          ? TimelineSkyCondition.partlyCloudyDay
+          : TimelineSkyCondition.partlyCloudyNight;
+    }
+    return isDaytime
+        ? TimelineSkyCondition.clearDay
+        : TimelineSkyCondition.clearNight;
+  }
+
+  /// Computes the vertical top coordinate (`y`) for a temperature label so it
+  /// stays below the sky icon band and never intersects the precipitation badge
+  /// when [hasRain] is true.
+  @visibleForTesting
+  static double resolveTemperatureLabelY({
+    required double tempLineY,
+    required double textHeight,
+    required bool hasRain,
+  }) {
+    final maxY = hasRain
+        ? math.max(_tempLabelMinY, (_precipLabelY - 0.5) - textHeight - 1.0)
+        : math.max(_tempLabelMinY, _tempRowBottom - textHeight - 1.0);
+    final preferredY = (hasRain || tempLineY >= _tempRowY + 30.0)
+        ? tempLineY - textHeight
+        : tempLineY + 2.0;
+    return preferredY.clamp(_tempLabelMinY, maxY);
+  }
+
+  /// Selects indices of [weatherData] aligned to local time slots for rendering
+  /// weather labels and sky icons without dropping 6-hourly UTC forecast points
+  /// in non-UTC timezones.
+  @visibleForTesting
+  static List<int> selectWeatherLabelIndices({
+    required List<WeatherDataPoint> weatherData,
+    required int startIndex,
+    required int endIndex,
+    required DateTime centerTime,
+    required double centerX,
+    required double canvasWidth,
+    required double hourWidth,
+    bool? isSorted,
+  }) {
+    if (startIndex >= endIndex ||
+        canvasWidth <= 0 ||
+        !canvasWidth.isFinite ||
+        hourWidth <= 0 ||
+        !hourWidth.isFinite) {
+      return const [];
+    }
+
+    final int slotHours;
+    final int dayStride;
+    final int maxToleranceSeconds;
+    if (hourWidth >= 24.0) {
+      slotHours = 3;
+      dayStride = 1;
+      maxToleranceSeconds = 5400; // 1.5 hours
+    } else if (hourWidth >= 10.0) {
+      slotHours = 6;
+      dayStride = 1;
+      maxToleranceSeconds = 10800; // 3 hours
+    } else if (hourWidth >= 5.0) {
+      slotHours = 12;
+      dayStride = 1;
+      maxToleranceSeconds = 12600; // 3.5 hours
+    } else if (hourWidth >= 2.0) {
+      slotHours = 24;
+      dayStride = 1;
+      maxToleranceSeconds = 12600; // 3.5 hours
+    } else if (hourWidth >= 1.0) {
+      slotHours = 24;
+      dayStride = 2;
+      maxToleranceSeconds = 12600;
+    } else {
+      slotHours = 24;
+      dayStride = 3;
+      maxToleranceSeconds = 12600;
+    }
+
+    final marginHours = (18.0 / hourWidth) + 6.0;
+    final leftSeconds = (centerX / hourWidth + marginHours) * 3600.0;
+    final rightSeconds =
+        ((canvasWidth - centerX) / hourWidth + marginHours) * 3600.0;
+    final windowStart = centerTime
+        .subtract(Duration(seconds: leftSeconds.ceil()))
+        .toLocal();
+    final windowEnd = centerTime
+        .add(Duration(seconds: rightSeconds.ceil()))
+        .toLocal();
+
+    final weatherSorted = isSorted ?? _isWeatherSortedAscending(weatherData);
+    int scanIndex = startIndex;
+    int lastSelectedIndex = -1;
+    double lastSelectedX = double.negativeInfinity;
+    const minLabelGapPx = 36.0;
+    final selected = <int>[];
+
+    final loopStartDate = DateTime(
+      windowStart.year,
+      windowStart.month,
+      windowStart.day,
+    );
+    final loopEndDate = DateTime(
+      windowEnd.year,
+      windowEnd.month,
+      windowEnd.day + 1,
+    );
+
+    final slotStartHour = slotHours == 24 ? 12 : 0;
+    for (
+      var day = loopStartDate;
+      day.isBefore(loopEndDate);
+      day = DateTime(day.year, day.month, day.day + 1)
+    ) {
+      if (dayStride > 1) {
+        final totalDaysFromEpoch = DateTime.utc(
+          day.year,
+          day.month,
+          day.day,
+        ).difference(_epoch2000Utc).inDays;
+        final mod = (totalDaysFromEpoch % dayStride + dayStride) % dayStride;
+        if (mod != 0) continue;
+      }
+
+      for (int hour = slotStartHour; hour < 24; hour += slotHours) {
+        final slotTime = DateTime(day.year, day.month, day.day, hour);
+        if (slotTime.isBefore(windowStart) || slotTime.isAfter(windowEnd)) {
+          continue;
+        }
+
+        int bestIndex = -1;
+        int bestDiffSeconds = maxToleranceSeconds + 1;
+
+        if (weatherSorted) {
+          final lowerBound = slotTime.subtract(
+            Duration(seconds: maxToleranceSeconds),
+          );
+          while (scanIndex < endIndex &&
+              weatherData[scanIndex].time.isBefore(lowerBound)) {
+            scanIndex++;
+          }
+          for (int i = scanIndex; i < endIndex; i++) {
+            final point = weatherData[i];
+            final diffSeconds = point.time.difference(slotTime).inSeconds;
+            if (diffSeconds > maxToleranceSeconds) {
+              break;
+            }
+            if (!_hasWeatherReading(point)) continue;
+            final absDiff = diffSeconds.abs();
+            if (absDiff < bestDiffSeconds) {
+              bestDiffSeconds = absDiff;
+              bestIndex = i;
+            }
+          }
+        } else {
+          for (int i = startIndex; i < endIndex; i++) {
+            final point = weatherData[i];
+            if (!_hasWeatherReading(point)) continue;
+            final absDiff = point.time.difference(slotTime).inSeconds.abs();
+            if (absDiff < bestDiffSeconds) {
+              bestDiffSeconds = absDiff;
+              bestIndex = i;
+            }
+          }
+        }
+
+        if (bestIndex < 0 || bestIndex == lastSelectedIndex) {
+          continue;
+        }
+
+        final offsetInHours =
+            weatherData[bestIndex].time.difference(centerTime).inSeconds /
+            3600.0;
+        final x = centerX + (offsetInHours * hourWidth);
+        if (x < -14.0 || x > canvasWidth + 14.0) {
+          continue;
+        }
+        if ((x - lastSelectedX).abs() < minLabelGapPx) {
+          continue;
+        }
+
+        selected.add(bestIndex);
+        lastSelectedIndex = bestIndex;
+        lastSelectedX = x;
+      }
+    }
+
+    return selected;
+  }
+
+  static bool _hasWeatherReading(WeatherDataPoint wd) {
+    return wd.temperature != null ||
+        wd.cloudCover != 0.0 ||
+        wd.windSpeed != 0.0 ||
+        wd.precipitation != 0.0;
+  }
+
+  static double _solarCosHourAngle(DateTime date, double latitude) {
+    final dayOfYear = date.difference(DateTime(date.year, 1, 1)).inDays + 1;
+    final decRad =
+        -23.44 *
+        math.cos((360.0 / 365.0) * (dayOfYear + 10) * math.pi / 180.0) *
+        math.pi /
+        180.0;
+    final latRad = latitude * math.pi / 180.0;
+    final denom = math.cos(latRad) * math.cos(decRad);
+    if (denom.abs() < 1e-9) {
+      return (latitude >= 0) == (decRad >= 0) ? -2.0 : 2.0;
+    }
+    return (math.sin(-0.83 * math.pi / 180.0) -
+            math.sin(latRad) * math.sin(decRad)) /
+        denom;
+  }
+
+  static List<({double riseSec, double setSec, double rampSec})>
+  _buildDaylightWindows(
+    List<({DateTime day, SunriseSunsetInfo info})> dailySunTimes,
+    DateTime centerTime,
+    double latitude,
+  ) {
+    final windows = <({double riseSec, double setSec, double rampSec})>[];
+    for (final entry in dailySunTimes) {
+      final sunrise = entry.info.sunrise;
+      final sunset = entry.info.sunset;
+      if (sunrise != null && sunset != null) {
+        final riseSec = sunrise.difference(centerTime).inSeconds.toDouble();
+        final setSec = sunset.difference(centerTime).inSeconds.toDouble();
+        if (setSec > riseSec) {
+          windows.add((
+            riseSec: riseSec,
+            setSec: setSec,
+            rampSec: math.min(2700.0, (setSec - riseSec) * 0.2),
+          ));
+        }
+      } else {
+        final day = entry.day;
+        // Missing sunrise/sunset indicates a polar day (midnight sun, cosHA < 0)
+        // or polar night (cosHA >= 0).
+        if (_solarCosHourAngle(day, latitude) < 0.0) {
+          final dayStart = DateTime(day.year, day.month, day.day);
+          final dayEnd = DateTime(day.year, day.month, day.day + 1);
+          windows.add((
+            riseSec: dayStart.difference(centerTime).inSeconds.toDouble(),
+            setSec: dayEnd.difference(centerTime).inSeconds.toDouble(),
+            rampSec: 0.0,
+          ));
+        }
+      }
+    }
+    return windows;
+  }
+
+  static bool _isDaytimeAt(
+    DateTime time,
+    DateTime centerTime,
+    List<({double riseSec, double setSec, double rampSec})> daylightWindows,
+  ) {
+    final tSec = time.difference(centerTime).inSeconds.toDouble();
+    for (int i = 0; i < daylightWindows.length; i++) {
+      final win = daylightWindows[i];
+      if (tSec >= win.riseSec && tSec <= win.setSec) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   static String _formatDayLabel(DateTime midnight) {
     final key = midnight.year * 10000 + midnight.month * 100 + midnight.day;
@@ -298,15 +833,16 @@ final class InfiniteTimelinePainter extends CustomPainter {
     return true;
   }
 
-  static (int, int) _visibleWeatherRange(
+  static (int, int, bool) _visibleWeatherRange(
     List<WeatherDataPoint> data,
     DateTime startTime,
     DateTime endTime,
   ) {
     final len = data.length;
-    if (len == 0 || startTime.isAfter(endTime)) return (0, 0);
-    if (len <= 8 || !_isWeatherSortedAscending(data)) {
-      return (0, len);
+    if (len == 0 || startTime.isAfter(endTime)) return (0, 0, true);
+    final isSorted = _isWeatherSortedAscending(data);
+    if (len <= 8 || !isSorted) {
+      return (0, len, isSorted);
     }
     int lo = 0;
     int hi = len;
@@ -328,7 +864,7 @@ final class InfiniteTimelinePainter extends CustomPainter {
         hi = mid;
       }
     }
-    return (startIdx, lo);
+    return (startIdx, lo, true);
   }
 
   static (bool, bool) _journalSortOrder(List<FieldJournalEntry> entries) {
@@ -664,13 +1200,13 @@ final class InfiniteTimelinePainter extends CustomPainter {
     final rangeStartDate = DateTime(
       canvasStartTime.year,
       canvasStartTime.month,
-      canvasStartTime.day,
-    ).subtract(const Duration(days: 1));
+      canvasStartTime.day - 1,
+    );
     final rangeEndDate = DateTime(
       canvasEndTime.year,
       canvasEndTime.month,
-      canvasEndTime.day,
-    ).add(const Duration(days: 1));
+      canvasEndTime.day + 2,
+    );
 
     // Clip solar capsules cleanly to the ribbon rounded bounds
     canvas.save();
@@ -679,7 +1215,7 @@ final class InfiniteTimelinePainter extends CustomPainter {
     final dayAlpha = ui.lerpDouble(0.75, 0.95, lodFactor)!;
     const dawnGold = Color(0xFFE5A93C); // Warm amber dawn/dusk
     const peakSun = Color(0xFFFFF176); // Radiant sunlight gold
-    final dailySunTimes = <SunriseSunsetInfo>[];
+    final dailySunTimes = <({DateTime day, SunriseSunsetInfo info})>[];
 
     final organicHillColors = <Color>[
       const Color(0xF2FFF176),
@@ -698,7 +1234,7 @@ final class InfiniteTimelinePainter extends CustomPainter {
       d = DateTime(d.year, d.month, d.day + 1)
     ) {
       final ss = ephemeris.getSunriseSunset(d, latitude, longitude);
-      dailySunTimes.add(ss);
+      dailySunTimes.add((day: d, info: ss));
 
       if (ss.sunrise != null && ss.sunset != null) {
         final xRise =
@@ -798,7 +1334,8 @@ final class InfiniteTimelinePainter extends CustomPainter {
 
     // 3. Draw sun/moon icons smoothly fading in from hourWidth >= 3.5
     if (iconAlpha > 0) {
-      for (final ss in dailySunTimes) {
+      for (final entry in dailySunTimes) {
+        final ss = entry.info;
         if (ss.sunrise != null) {
           final x =
               centerX +
@@ -923,26 +1460,40 @@ final class InfiniteTimelinePainter extends CustomPainter {
 
     _paintIntervalsWithTransitions(canvas, size, startTime, endTime, centerX);
 
-    const tempRowY = 65.0;
-    const tempRowHeight = 50.0;
-    const windRowY = 115.0;
-    const windRowHeight = 50.0;
-
     canvas.drawRect(
-      Rect.fromLTWH(0, tempRowY, size.width, tempRowHeight),
+      Rect.fromLTWH(0, _tempRowY, size.width, _tempRowHeight),
       _tempBgPaint,
     );
 
     canvas.drawRect(
-      Rect.fromLTWH(0, windRowY, size.width, windRowHeight),
+      Rect.fromLTWH(0, _windRowY, size.width, _windRowHeight),
       _windBgPaint,
     );
 
+    canvas.drawLine(
+      const Offset(0, _windRowY),
+      Offset(size.width, _windRowY),
+      _weatherRowDividerPaint,
+    );
+
     if (weatherData.isNotEmpty) {
-      final (weatherStartIdx, weatherEndIdx) = _visibleWeatherRange(
-        weatherData,
+      final (weatherStartIdx, weatherEndIdx, isWeatherSorted) =
+          _visibleWeatherRange(weatherData, startTime, endTime);
+      final daylightWindows = _buildDaylightWindows(
+        dailySunTimes,
+        centerTime,
+        latitude,
+      );
+
+      _paintSkyAndCloudBands(
+        canvas,
+        size,
+        weatherStartIdx,
+        weatherEndIdx,
         startTime,
         endTime,
+        centerX,
+        daylightWindows,
       );
 
       final tempPath = _sharedTempPath..reset();
@@ -951,13 +1502,15 @@ final class InfiniteTimelinePainter extends CustomPainter {
       bool firstWind = true;
 
       double mapTempToY(double temp) {
-        final clamped = temp.clamp(0.0, 30.0);
-        return tempRowY + tempRowHeight - (clamped / 30.0 * tempRowHeight);
+        final clamped = temp.clamp(_minTempCelsius, _maxTempCelsius);
+        final fraction =
+            (clamped - _minTempCelsius) / (_maxTempCelsius - _minTempCelsius);
+        return _tempPlotBottom - fraction * (_tempPlotBottom - _tempPlotTop);
       }
 
       double mapWindToY(double speed) {
         final clamped = speed.clamp(0.0, 15.0);
-        return windRowY + windRowHeight - (clamped / 15.0 * windRowHeight);
+        return _windRowY + _windRowHeight - (clamped / 15.0 * _windRowHeight);
       }
 
       for (int i = weatherStartIdx; i < weatherEndIdx; i++) {
@@ -979,15 +1532,10 @@ final class InfiniteTimelinePainter extends CustomPainter {
         }
 
         if (wd.precipitation.isFinite && wd.precipitation > 0) {
-          final barHeight = (wd.precipitation * 8.0).clamp(3.0, 40.0);
+          final barHeight = (wd.precipitation * 6.5).clamp(3.0, 28.0);
           canvas.drawRRect(
             RRect.fromRectAndRadius(
-              Rect.fromLTWH(
-                x - 3,
-                tempRowY + tempRowHeight - barHeight,
-                6,
-                barHeight,
-              ),
+              Rect.fromLTWH(x - 3, _tempRowBottom - barHeight, 6, barHeight),
               const Radius.circular(2),
             ),
             _precipBarPaint,
@@ -1008,59 +1556,85 @@ final class InfiniteTimelinePainter extends CustomPainter {
       canvas.drawPath(tempPath, _tempLinePaint);
       canvas.drawPath(windPath, _windLinePaint);
 
-      for (int i = weatherStartIdx; i < weatherEndIdx; i++) {
+      final labelIndices = selectWeatherLabelIndices(
+        weatherData: weatherData,
+        startIndex: weatherStartIdx,
+        endIndex: weatherEndIdx,
+        centerTime: centerTime,
+        centerX: centerX,
+        canvasWidth: size.width,
+        hourWidth: hourWidth,
+        isSorted: isWeatherSorted,
+      );
+
+      for (final i in labelIndices) {
         final wd = weatherData[i];
-        if (wd.time.isBefore(startTime) || wd.time.isAfter(endTime)) {
-          continue;
-        }
-        final hour = wd.time.toLocal().hour;
-        bool showLabel = false;
-
-        if (hourWidth < 10) {
-          showLabel = hour == 12;
-        } else if (hourWidth < 20) {
-          showLabel = hour == 0 || hour == 12;
-        } else if (hourWidth < 40) {
-          showLabel = hour % 6 == 0;
-        } else {
-          showLabel = hour % 3 == 0;
-        }
-
-        if (!showLabel) continue;
 
         final offsetInHours = wd.time.difference(centerTime).inSeconds / 3600.0;
         final x = centerX + (offsetInHours * hourWidth);
+        if (x < -14.0 || x > size.width + 14.0) continue;
 
-        if (x >= 0 && x <= size.width) {
-          final temp = wd.temperature;
-          final hasValidTemp = temp != null && temp.isFinite;
-          final yTemp = hasValidTemp
-              ? mapTempToY(temp)
-              : tempRowY + tempRowHeight / 2;
-          if (hasValidTemp) {
-            _drawText(canvas, x, '${temp.round()}°', 10, yTemp - 12);
-          }
+        final hasRain = wd.precipitation.isFinite && wd.precipitation > 0;
 
-          if (wd.cloudCover.isFinite && wd.cloudCover > 30) {
-            _drawIcon(canvas, x, '☁️', 12, yTemp + 5);
-          }
+        if (wd.cloudCover.isFinite) {
+          final isDaytime = _isDaytimeAt(wd.time, centerTime, daylightWindows);
+          final condition = classifySkyCondition(
+            cloudCover: wd.cloudCover,
+            isDaytime: isDaytime,
+            precipitation: wd.precipitation,
+          );
+          _drawSkyIcon(
+            canvas,
+            x,
+            _skyIconCenterY,
+            condition,
+            isRaining: hasRain,
+          );
+        }
 
-          if (wd.precipitation.isFinite && wd.precipitation > 0) {
-            _drawText(
-              canvas,
-              x,
-              '${wd.precipitation.toStringAsFixed(1)}mm',
-              8,
-              yTemp + 15,
-            );
-          }
+        final temp = wd.temperature;
+        final hasValidTemp = temp != null && temp.isFinite;
+        final yTemp = hasValidTemp
+            ? mapTempToY(temp)
+            : (_tempPlotTop + _tempPlotBottom) / 2.0;
+        if (hasValidTemp) {
+          final tempPainter = _resolveTextPainter(
+            '${temp.round()}°',
+            _weatherTextStyle10,
+          );
+          final tempLabelY = resolveTemperatureLabelY(
+            tempLineY: yTemp,
+            textHeight: tempPainter.height,
+            hasRain: hasRain,
+          );
+          tempPainter.paint(
+            canvas,
+            Offset(x - tempPainter.width / 2, tempLabelY),
+          );
+        }
 
-          if (wd.windSpeed.isFinite) {
-            final yWind = mapWindToY(wd.windSpeed);
-            _drawText(canvas, x, '${wd.windSpeed.round()}m/s', 10, yWind - 12);
-            if (wd.windDirection.isFinite) {
-              _drawWindArrow(canvas, x, yWind + 10, wd.windDirection);
-            }
+        if (hasRain) {
+          _drawPrecipBadge(
+            canvas,
+            x,
+            '${wd.precipitation.toStringAsFixed(1)}mm',
+            _precipLabelY,
+          );
+        }
+
+        if (wd.windSpeed.isFinite) {
+          final yWind = mapWindToY(wd.windSpeed);
+          final windLabelY = (yWind - 12.0).clamp(
+            _windRowY + 2.0,
+            _windRowY + _windRowHeight - 24.0,
+          );
+          final windArrowY = (yWind + 10.0).clamp(
+            _windRowY + 20.0,
+            _windRowY + _windRowHeight - 8.0,
+          );
+          _drawText(canvas, x, '${wd.windSpeed.round()}m/s', 10, windLabelY);
+          if (wd.windDirection.isFinite) {
+            _drawWindArrow(canvas, x, windArrowY, wd.windDirection);
           }
         }
       }
@@ -1085,6 +1659,337 @@ final class InfiniteTimelinePainter extends CustomPainter {
 
     _paintPlannedTaskMarkers(canvas, size, startTime, endTime, centerX);
     _paintJournalMarkers(canvas, size, startTime, endTime, centerX);
+  }
+
+  void _paintSkyAndCloudBands(
+    Canvas canvas,
+    Size size,
+    int weatherStartIdx,
+    int weatherEndIdx,
+    DateTime startTime,
+    DateTime endTime,
+    double centerX,
+    List<({double riseSec, double setSec, double rampSec})> daylightWindows,
+  ) {
+    final sunGlowPath = _sharedSunGlowPath..reset();
+    final cloudFillPath = _sharedCloudFillPath..reset();
+    final cloudEdgePath = _sharedCloudEdgePath..reset();
+
+    bool hasSunGlow = false;
+    bool hasCloudFill = false;
+    bool hasCloudEdge = false;
+
+    const maxContiguousGapSeconds = 7 * 3600;
+    final singlePointHalfWidth = math.max(3.0, math.min(hourWidth * 1.5, 12.0));
+    final singlePointHalfSec = (singlePointHalfWidth / hourWidth) * 3600.0;
+
+    // Collect contiguous runs of valid weather observations.
+    final runs = <List<({double tSec, double cloud})>>[];
+    List<({double tSec, double cloud})>? currentRun;
+    double? prevTSec;
+
+    for (int i = weatherStartIdx; i < weatherEndIdx; i++) {
+      final wd = weatherData[i];
+      if (wd.time.isBefore(startTime) ||
+          wd.time.isAfter(endTime) ||
+          !wd.cloudCover.isFinite ||
+          !_hasWeatherReading(wd)) {
+        if (currentRun != null) {
+          runs.add(currentRun);
+          currentRun = null;
+          prevTSec = null;
+        }
+        continue;
+      }
+      final tSec = wd.time.difference(centerTime).inSeconds.toDouble();
+      final cloud = wd.cloudCover.clamp(0.0, 100.0);
+      if (prevTSec != null) {
+        final gapSec = tSec - prevTSec;
+        if (gapSec < 0 || gapSec > maxContiguousGapSeconds) {
+          runs.add(currentRun!);
+          currentRun = <({double tSec, double cloud})>[];
+        }
+      } else {
+        currentRun = <({double tSec, double cloud})>[];
+      }
+      currentRun!.add((tSec: tSec, cloud: cloud));
+      prevTSec = tSec;
+    }
+    if (currentRun != null) {
+      runs.add(currentRun);
+    }
+    if (runs.isEmpty) return;
+
+    double interpolateCloud(
+      List<({double tSec, double cloud})> run,
+      double tSec,
+    ) {
+      if (run.length == 1 || tSec <= run.first.tSec) return run.first.cloud;
+      if (tSec >= run.last.tSec) return run.last.cloud;
+      int lo = 0;
+      int hi = run.length - 1;
+      while (lo + 1 < hi) {
+        final mid = (lo + hi) >> 1;
+        if (run[mid].tSec <= tSec) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      final p0 = run[lo];
+      final p1 = run[hi];
+      final span = p1.tSec - p0.tSec;
+      if (span <= 0) return p0.cloud;
+      final u = ((tSec - p0.tSec) / span).clamp(0.0, 1.0);
+      return p0.cloud + (p1.cloud - p0.cloud) * u;
+    }
+
+    // 1. Daytime sunshine glow with smooth 45-minute dawn/dusk ramps.
+    for (final run in runs) {
+      bool runHasSun = false;
+      for (final point in run) {
+        if (point.cloud < 75.0) {
+          runHasSun = true;
+          break;
+        }
+      }
+      if (!runHasSun) continue;
+
+      final isSingle = run.length == 1;
+      final runStartSec = isSingle
+          ? run.first.tSec - singlePointHalfSec
+          : run.first.tSec;
+      final runEndSec = isSingle
+          ? run.first.tSec + singlePointHalfSec
+          : run.last.tSec;
+
+      for (final win in daylightWindows) {
+        final xRise = centerX + (win.riseSec / 3600.0 * hourWidth);
+        final xSet = centerX + (win.setSec / 3600.0 * hourWidth);
+        if (xSet <= 0 || xRise >= size.width) continue;
+
+        final a = math.max(win.riseSec, runStartSec);
+        final b = math.min(win.setSec, runEndSec);
+        if (b <= a) continue;
+
+        final sampleTimes = <double>[a];
+        final dawnEnd = win.riseSec + win.rampSec;
+        final duskStart = win.setSec - win.rampSec;
+        if (win.rampSec > 0 && dawnEnd > a && dawnEnd < b) {
+          sampleTimes.add(dawnEnd);
+        }
+        if (!isSingle) {
+          for (final point in run) {
+            if (point.tSec > a && point.tSec < b) {
+              sampleTimes.add(point.tSec);
+            }
+          }
+        }
+        if (win.rampSec > 0 && duskStart > a && duskStart < b) {
+          sampleTimes.add(duskStart);
+        }
+        sampleTimes.add(b);
+        sampleTimes.sort();
+
+        double maxDepth = 0.0;
+        final depths = List<double>.filled(sampleTimes.length, 0.0);
+        for (int k = 0; k < sampleTimes.length; k++) {
+          final t = sampleTimes[k];
+          final cloud = interpolateCloud(run, t);
+          final sunFactor = ((75.0 - cloud) / 75.0).clamp(0.0, 1.0);
+          final diurnal = win.rampSec > 0
+              ? math.min(
+                  ((t - win.riseSec) / win.rampSec).clamp(0.0, 1.0),
+                  ((win.setSec - t) / win.rampSec).clamp(0.0, 1.0),
+                )
+              : 1.0;
+          final depth = sunFactor * diurnal * 34.0;
+          depths[k] = depth;
+          if (depth > maxDepth) maxDepth = depth;
+        }
+        if (maxDepth <= 0.5) continue;
+
+        final firstX = centerX + (sampleTimes.first / 3600.0 * hourWidth);
+        sunGlowPath
+          ..moveTo(firstX, _tempRowY)
+          ..lineTo(firstX, _tempRowY + depths.first);
+        for (int k = 1; k < sampleTimes.length; k++) {
+          final x = centerX + (sampleTimes[k] / 3600.0 * hourWidth);
+          sunGlowPath.lineTo(x, _tempRowY + depths[k]);
+        }
+        final lastX = centerX + (sampleTimes.last / 3600.0 * hourWidth);
+        sunGlowPath
+          ..lineTo(lastX, _tempRowY)
+          ..close();
+        hasSunGlow = true;
+      }
+    }
+
+    // 2. Cloud canopy polygon & lower mist edge.
+    for (final run in runs) {
+      bool runHasCloud = false;
+      for (final point in run) {
+        if (point.cloud > 14.5) {
+          runHasCloud = true;
+          break;
+        }
+      }
+      if (!runHasCloud) continue;
+
+      if (run.length == 1) {
+        final cloudFrac = run.first.cloud / 100.0;
+        final cloudDepth = ((cloudFrac - 0.12) / 0.88) * 18.0;
+        if (cloudDepth > 0.5) {
+          final x = centerX + (run.first.tSec / 3600.0 * hourWidth);
+          cloudFillPath
+            ..moveTo(x - singlePointHalfWidth, _tempRowY)
+            ..lineTo(x - singlePointHalfWidth, _tempRowY + cloudDepth)
+            ..lineTo(x + singlePointHalfWidth, _tempRowY + cloudDepth)
+            ..lineTo(x + singlePointHalfWidth, _tempRowY)
+            ..close();
+          cloudEdgePath
+            ..moveTo(x - singlePointHalfWidth, _tempRowY + cloudDepth)
+            ..lineTo(x + singlePointHalfWidth, _tempRowY + cloudDepth);
+          hasCloudFill = true;
+          hasCloudEdge = true;
+        }
+        continue;
+      }
+
+      bool inEdgeSegment = false;
+      double prevX = 0.0;
+      double prevDepth = 0.0;
+      for (int k = 0; k < run.length; k++) {
+        final point = run[k];
+        final cloudFrac = point.cloud / 100.0;
+        final cloudDepth = cloudFrac <= 0.12
+            ? 0.0
+            : ((cloudFrac - 0.12) / 0.88) * 18.0;
+        final x = centerX + (point.tSec / 3600.0 * hourWidth);
+        if (k == 0) {
+          cloudFillPath
+            ..moveTo(x, _tempRowY)
+            ..lineTo(x, _tempRowY + cloudDepth);
+        } else {
+          cloudFillPath.lineTo(x, _tempRowY + cloudDepth);
+        }
+        if (cloudDepth > 0.5) {
+          if (!inEdgeSegment) {
+            if (k > 0) {
+              cloudEdgePath
+                ..moveTo(prevX, _tempRowY + prevDepth)
+                ..lineTo(x, _tempRowY + cloudDepth);
+            } else {
+              cloudEdgePath.moveTo(x, _tempRowY + cloudDepth);
+            }
+            inEdgeSegment = true;
+          } else {
+            cloudEdgePath.lineTo(x, _tempRowY + cloudDepth);
+          }
+          hasCloudEdge = true;
+        } else if (inEdgeSegment) {
+          cloudEdgePath.lineTo(x, _tempRowY + cloudDepth);
+          inEdgeSegment = false;
+        }
+        prevX = x;
+        prevDepth = cloudDepth;
+      }
+      final lastX = centerX + (run.last.tSec / 3600.0 * hourWidth);
+      cloudFillPath
+        ..lineTo(lastX, _tempRowY)
+        ..close();
+      hasCloudFill = true;
+    }
+
+    if (!hasSunGlow && !hasCloudFill) return;
+
+    canvas.save();
+    canvas.clipRect(Rect.fromLTWH(0, _tempRowY, size.width, _tempRowHeight));
+
+    if (hasSunGlow) {
+      canvas.drawPath(sunGlowPath, _sunGlowFillPaint);
+    }
+
+    if (hasCloudFill) {
+      canvas.drawPath(cloudFillPath, _cloudCanopyFillPaint);
+      if (hasCloudEdge) {
+        canvas.drawPath(cloudEdgePath, _cloudCanopyEdgePaint);
+      }
+    }
+
+    canvas.restore();
+  }
+
+  void _drawPrecipBadge(Canvas canvas, double x, String text, double y) {
+    final tp = _resolveTextPainter(text, _precipTextStyle8);
+    final rect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(
+        x - tp.width / 2 - 2.5,
+        y - 0.5,
+        tp.width + 5.0,
+        tp.height + 1.0,
+      ),
+      const Radius.circular(3.0),
+    );
+    canvas.drawRRect(rect, _precipPillBgPaint);
+    tp.paint(canvas, Offset(x - tp.width / 2, y));
+  }
+
+  void _drawSkyIcon(
+    Canvas canvas,
+    double x,
+    double y,
+    TimelineSkyCondition condition, {
+    bool isRaining = false,
+  }) {
+    canvas.save();
+    canvas.translate(x, y);
+    switch (condition) {
+      case TimelineSkyCondition.clearDay:
+        canvas.drawCircle(Offset.zero, 6.2, _skySunGlowPaint);
+        canvas.drawPath(_skySunRaysPath, _skySunRayPaint);
+        canvas.drawCircle(Offset.zero, 3.6, _skyIconShadowFillPaint);
+        canvas.drawCircle(Offset.zero, 3.1, _skySunFillPaint);
+        canvas.drawCircle(const Offset(-0.7, -0.7), 1.4, _skySunHighlightPaint);
+      case TimelineSkyCondition.clearNight:
+        canvas.drawPath(_skyClearMoonPath, _skyIconShadowStrokePaint);
+        canvas.drawPath(_skyClearMoonPath, _skyMoonFillPaint);
+        canvas.drawCircle(const Offset(3.4, -2.5), 0.95, _skyStarPaint);
+        canvas.drawCircle(const Offset(4.7, 1.0), 0.7, _skyStarPaint);
+      case TimelineSkyCondition.partlyCloudyDay:
+        const sunCenter = Offset(2.5, -2.1);
+        canvas.drawCircle(sunCenter, 4.4, _skySunGlowPaint);
+        canvas.drawPath(_skyPartlySunRaysPath, _skyPartlySunRayPaint);
+        canvas.drawCircle(sunCenter, 2.5, _skySunFillPaint);
+        canvas.drawCircle(const Offset(1.9, -2.6), 1.1, _skySunHighlightPaint);
+        canvas.drawPath(_skyPartlyCloudPath, _skyIconShadowStrokePaint);
+        canvas.drawPath(_skyPartlyCloudPath, _skyPartlyDayCloudFillPaint);
+        canvas.drawPath(_skyPartlyCloudPath, _skyPartlyDayCloudStrokePaint);
+      case TimelineSkyCondition.partlyCloudyNight:
+        canvas.drawPath(_skyPartlyMoonPath, _skyIconShadowStrokePaint);
+        canvas.drawPath(_skyPartlyMoonPath, _skyMoonFillPaint);
+        canvas.drawPath(_skyPartlyCloudPath, _skyIconShadowStrokePaint);
+        canvas.drawPath(_skyPartlyCloudPath, _skyPartlyNightCloudFillPaint);
+        canvas.drawPath(_skyPartlyCloudPath, _skyPartlyNightCloudStrokePaint);
+      case TimelineSkyCondition.overcast:
+        canvas.drawPath(
+          _skyOvercastBackCloudPath,
+          isRaining ? _skyOvercastBackRainFillPaint : _skyOvercastBackFillPaint,
+        );
+        canvas.drawPath(_skyOvercastBackCloudPath, _skyOvercastBackStrokePaint);
+        canvas.drawPath(_skyOvercastFrontCloudPath, _skyIconShadowStrokePaint);
+        canvas.drawPath(
+          _skyOvercastFrontCloudPath,
+          isRaining
+              ? _skyOvercastFrontRainFillPaint
+              : _skyOvercastFrontFillPaint,
+        );
+        canvas.drawPath(
+          _skyOvercastFrontCloudPath,
+          _skyOvercastFrontStrokePaint,
+        );
+    }
+    canvas.restore();
   }
 
   void _paintPlannedTaskMarkers(
