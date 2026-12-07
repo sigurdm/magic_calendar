@@ -950,5 +950,38 @@ void main() {
         expect(find.text('FRUIT DAY'), findsOneWidget);
       },
     );
+
+    test('keeps Root Day botanical papercut paths strictly clear of safeTextRect across all widths', () {
+      final widths = <double>[
+        for (double w = 320.0; w <= 1200.0; w += 5.0) w,
+        459.0,
+        460.0,
+        539.0,
+        540.0,
+        819.0,
+        820.0,
+      ];
+      for (final width in widths) {
+        final size = Size(width, PsaligrafiShadowboxCard.heightFor(width));
+        final built = PsaligrafiShadowboxCard.debugBuildBotanicalPaths(
+          size,
+          PlantQuality.root,
+        );
+        final safePath = Path()..addRect(built.safeTextRect);
+        for (int k = 0; k < built.botanicalPaths.length; k++) {
+          final overlap = Path.combine(
+            PathOperation.intersect,
+            built.botanicalPaths[k],
+            safePath,
+          );
+          expect(
+            overlap.getBounds().isEmpty,
+            isTrue,
+            reason:
+                'Root layer $k overlapped safeTextRect (${overlap.getBounds()}) at width=$width (safe=${built.safeTextRect})',
+          );
+        }
+      }
+    });
   });
 }

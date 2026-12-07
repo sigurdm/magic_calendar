@@ -317,6 +317,28 @@ final class PsaligrafiShadowboxCard extends StatefulWidget {
     return state._debugMorphState();
   }
 
+  /// Exposes the generated botanical paths and [safeTextRect] for geometry tests.
+  @visibleForTesting
+  static ({Rect safeTextRect, List<Path> botanicalPaths})
+  debugBuildBotanicalPaths(
+    Size size,
+    PlantQuality quality, {
+    bool isGrayDay = false,
+  }) {
+    final geometry = _PsaligrafiGeometry.build(
+      size: size,
+      fromQuality: quality,
+      fromIsGrayDay: isGrayDay,
+      toQuality: quality,
+      toIsGrayDay: isGrayDay,
+      morphT: 0.0,
+    );
+    return (
+      safeTextRect: geometry.safeTextRect,
+      botanicalPaths: [for (final s in geometry.sheets) s.botanicalPath],
+    );
+  }
+
   @override
   State<PsaligrafiShadowboxCard> createState() =>
       _PsaligrafiShadowboxCardState();
@@ -2909,7 +2931,7 @@ abstract final class _PsaligrafiBotanicalBuilder {
   }
 
   // ===========================================================================
-  // ELEMENT 2: ROOT / EARTH — Interwoven Perennial Root Webs & Feathery Tops
+  // ELEMENT 2: ROOT / EARTH — Subterranean Dichotomous Tree Roots, Taproots & Soil Webs
   // ===========================================================================
   static void _buildRootLayers(
     List<Path> layers,
@@ -2924,237 +2946,428 @@ abstract final class _PsaligrafiBotanicalBuilder {
     final isMedium = w >= 540.0;
     final isWide = w >= 820.0;
 
-    // --- LAYER 0 (Deep roasted umber): Sweeping sinuous gnarled root canopies anchored into all corners ---
+    // --- LAYER 0 (Deep roasted umber): Sculptural sweeping tree-root buttresses & floor claws ---
     final g0 = growth[0];
     if (g0 > 0.02) {
       final a0 = ap[0];
-      _addSinuousRootArch(
+      final wingSpan = math.max(44.0, safe.left - a0.left);
+      // Smoothly blend angle, reach, and wiggle with available horizontal wing
+      // clearance so narrow phones and 540-600px viewports stay strictly clear
+      // of safeTextRect while desktop wings splay diagonally.
+      final wingT = ((wingSpan - 72.0) / 108.0).clamp(0.0, 1.0);
+      final buttressAngle = ui.lerpDouble(1.24, 0.72, wingT)!;
+      final buttressLen = math.min(
+        ui.lerpDouble(h * 0.74, h * 0.84, wingT)!,
+        wingSpan * ui.lerpDouble(1.42, 1.18, wingT)! +
+            ui.lerpDouble(34.0, 64.0, wingT)!,
+      );
+      final buttressCurve = ui.lerpDouble(0.16, 0.34, wingT)!;
+      final buttressWiggle = ui.lerpDouble(4.6, 7.0, wingT)!;
+      final crownAngle = ui.lerpDouble(1.12, 0.92, wingT)!;
+      final crownLen = math.min(
+        ui.lerpDouble(h * 0.36, h * 0.56, wingT)!,
+        wingSpan * ui.lerpDouble(0.62, 0.86, wingT)! +
+            ui.lerpDouble(20.0, 34.0, wingT)!,
+      );
+      final crownCurve = ui.lerpDouble(-0.18, -0.44, wingT)!;
+
+      // Upper-left grand tree-root buttress cascading down and splaying across the wing.
+      _addOrganicRootBranch(
         layers[0],
-        origin: Offset(a0.left - 8, a0.top + h * 0.36),
-        ctrl1: Offset(a0.left + 26, a0.top + h * 0.46),
-        ctrl2: Offset(
-          a0.left + math.min(wingReach * 0.48, 66.0),
-          a0.bottom - 18,
-        ),
-        tip: Offset(
-          a0.left + math.min(wingReach * 1.04, 168.0),
-          a0.bottom - 26,
-        ),
-        baseWidth: 7.2,
-        tendrilScale: isMedium ? 1.05 : 0.85,
+        origin: Offset(a0.left - 10, a0.top + h * 0.12),
+        angle: buttressAngle,
+        length: buttressLen,
+        baseWidth: ui.lerpDouble(9.2, 12.2, wingT)!,
+        curvature: buttressCurve,
+        gravityPull: ui.lerpDouble(18.0, 24.0, wingT)!,
+        wiggleAmp: buttressWiggle,
+        depth: 0,
+        seed: 1.3,
         mirror: false,
         growth: g0,
       );
-      _addFernFrond(
+      // Upper-left secondary crown root sweeping gracefully out along the top-left curve.
+      _addOrganicRootBranch(
         layers[0],
-        origin: Offset(a0.left - 6, a0.top + h * 0.32),
-        ctrl1: Offset(a0.left + 20, a0.top + 4),
-        ctrl2: Offset(a0.left + math.min(wingReach * 0.72, 108.0), a0.top - 4),
-        tip: Offset(a0.left + math.min(wingReach * 1.08, 174.0), a0.top + 30),
-        maxPinnaLen: isMedium ? 22.0 : 17.5,
-        pairs: 15,
-        stemWidth: 2.6,
-        sweep: 0.48,
+        origin: Offset(a0.left + math.min(wingSpan * 0.28, 44.0), a0.top - 10),
+        angle: crownAngle,
+        length: crownLen,
+        baseWidth: ui.lerpDouble(6.6, 9.0, wingT)!,
+        curvature: crownCurve,
+        gravityPull: ui.lerpDouble(10.0, 14.0, wingT)!,
+        wiggleAmp: ui.lerpDouble(3.6, 5.5, wingT)!,
+        depth: 1,
+        seed: 2.9,
+        mirror: false,
+        growth: g0,
+      );
+      // Lower-left muscular floor root sweeping inward along the earthen bottom rim.
+      _addOrganicRootBranch(
+        layers[0],
+        origin: Offset(
+          a0.left - 8,
+          a0.bottom - ui.lerpDouble(6.0, 14.0, wingT)!,
+        ),
+        angle: ui.lerpDouble(0.04, -0.18, wingT)!,
+        length: math.min(wingSpan * ui.lerpDouble(0.96, 1.08, wingT)!, 176.0),
+        baseWidth: ui.lerpDouble(5.8, 8.0, wingT)!,
+        curvature: ui.lerpDouble(0.10, 0.28, wingT)!,
+        gravityPull: ui.lerpDouble(6.0, 12.0, wingT)!,
+        wiggleAmp: ui.lerpDouble(3.4, 5.2, wingT)!,
+        depth: 1,
+        seed: 4.5,
+        mirror: false,
         growth: g0,
       );
 
-      _addSinuousRootArch(
+      // Upper-right grand tree-root buttress cascading down along the right wall.
+      _addOrganicRootBranch(
         layers[0],
-        origin: Offset(a0.right + 8, a0.top + h * 0.38),
-        ctrl1: Offset(a0.right - 24, a0.top + h * 0.50),
-        ctrl2: Offset(
-          a0.right - math.min(wingReach * 0.46, 64.0),
-          a0.bottom - 16,
-        ),
-        tip: Offset(
-          a0.right - math.min(wingReach * 1.02, 164.0),
-          a0.bottom - 28,
-        ),
-        baseWidth: 7.0,
-        tendrilScale: isMedium ? 1.05 : 0.85,
+        origin: Offset(a0.right + 10, a0.top + h * 0.14),
+        angle: math.pi - buttressAngle - 0.02 * wingT,
+        length: buttressLen,
+        baseWidth: ui.lerpDouble(9.0, 12.0, wingT)!,
+        curvature: -buttressCurve,
+        gravityPull: ui.lerpDouble(18.0, 24.0, wingT)!,
+        wiggleAmp: buttressWiggle,
+        depth: 0,
+        seed: 5.7,
         mirror: true,
         growth: g0,
       );
-      _addFernFrond(
+      // Upper-right secondary crown root sweeping out from the top-right curve.
+      _addOrganicRootBranch(
         layers[0],
-        origin: Offset(a0.right + 6, a0.top + h * 0.34),
-        ctrl1: Offset(a0.right - 22, a0.top + 6),
-        ctrl2: Offset(a0.right - math.min(wingReach * 0.70, 104.0), a0.top - 2),
-        tip: Offset(a0.right - math.min(wingReach * 1.05, 170.0), a0.top + 28),
-        maxPinnaLen: isMedium ? 21.0 : 17.0,
-        pairs: 15,
-        stemWidth: 2.5,
-        sweep: 0.48,
+        origin: Offset(a0.right - math.min(wingSpan * 0.28, 44.0), a0.top - 10),
+        angle: math.pi - crownAngle - 0.02 * wingT,
+        length: crownLen * 0.96,
+        baseWidth: ui.lerpDouble(6.4, 8.8, wingT)!,
+        curvature: -crownCurve,
+        gravityPull: ui.lerpDouble(10.0, 14.0, wingT)!,
+        wiggleAmp: ui.lerpDouble(3.6, 5.5, wingT)!,
+        depth: 1,
+        seed: 7.3,
+        mirror: true,
+        growth: g0,
+      );
+      // Lower-right muscular floor root sweeping inward along the earthen bottom rim.
+      _addOrganicRootBranch(
+        layers[0],
+        origin: Offset(
+          a0.right + 8,
+          a0.bottom - ui.lerpDouble(6.0, 16.0, wingT)!,
+        ),
+        angle: math.pi + ui.lerpDouble(-0.04, 0.20, wingT)!,
+        length: math.min(wingSpan * ui.lerpDouble(0.96, 1.08, wingT)!, 176.0),
+        baseWidth: ui.lerpDouble(5.6, 7.8, wingT)!,
+        curvature: -ui.lerpDouble(0.10, 0.28, wingT)!,
+        gravityPull: ui.lerpDouble(6.0, 12.0, wingT)!,
+        wiggleAmp: ui.lerpDouble(3.4, 5.2, wingT)!,
+        depth: 1,
+        seed: 9.2,
+        mirror: true,
         growth: g0,
       );
 
       if (isWide) {
-        _addSinuousRootArch(
+        // Wide-viewport mid-wing arching root claws reaching diagonally across the open wings.
+        _addOrganicRootBranch(
           layers[0],
-          origin: Offset(a0.left + 88, a0.bottom + 8),
-          ctrl1: Offset(a0.left + 132, a0.bottom - 18),
-          ctrl2: Offset(a0.left + 172, a0.bottom - 38),
-          tip: Offset(math.min(safe.left - 24, a0.left + 236), a0.bottom - 58),
-          baseWidth: 5.4,
-          tendrilScale: 0.86,
+          origin: Offset(a0.left + 84.0, a0.top - 10),
+          angle: 0.72,
+          length: math.min(148.0, wingSpan * 0.78),
+          baseWidth: 8.8,
+          curvature: 0.44,
+          gravityPull: 20.0,
+          wiggleAmp: 6.4,
+          depth: 0,
+          seed: 11.4,
           mirror: false,
           growth: g0,
         );
-        _addSinuousRootArch(
+        _addOrganicRootBranch(
           layers[0],
-          origin: Offset(a0.right - 88, a0.bottom + 8),
-          ctrl1: Offset(a0.right - 132, a0.bottom - 18),
-          ctrl2: Offset(a0.right - 172, a0.bottom - 36),
-          tip: Offset(
-            math.max(safe.right + 24, a0.right - 236),
-            a0.bottom - 56,
-          ),
-          baseWidth: 5.4,
-          tendrilScale: 0.86,
+          origin: Offset(a0.right - 84.0, a0.top - 10),
+          angle: math.pi - 0.72,
+          length: math.min(148.0, wingSpan * 0.78),
+          baseWidth: 8.8,
+          curvature: -0.44,
+          gravityPull: 20.0,
+          wiggleAmp: 6.4,
+          depth: 0,
+          seed: 13.8,
           mirror: true,
           growth: g0,
         );
       }
     }
 
-    // --- LAYER 1 (Terracotta earth): Creeping rhizome webs & curved subterranean filaments ---
+    // --- LAYER 1 (Terracotta earth): Sculptural gnarled taproots & creeping subsoil webs ---
     final g1 = growth[1];
     if (g1 > 0.02) {
       final a1 = ap[1];
-      _addSinuousRootArch(
+      final wingSpan1 = math.max(32.0, safe.left - a1.left);
+
+      // Left & right sculptural heirloom taproots woven alongside the upper-wing
+      // root crowns so their tapered bodies & forked legs frame the center stage.
+      if (isMedium) {
+        _addGnarledTaproot(
+          layers[1],
+          origin: Offset(
+            a1.left + math.min(wingSpan1 * 0.58, 134.0),
+            a1.top - 7,
+          ),
+          length: isWide ? 94.0 : 84.0,
+          shoulderWidth: isWide ? 13.6 : 12.6,
+          bendX: -20.0,
+          seed: 2.1,
+          growth: g1,
+        );
+        _addGnarledTaproot(
+          layers[1],
+          origin: Offset(
+            a1.right - math.min(wingSpan1 * 0.58, 134.0),
+            a1.top - 7,
+          ),
+          length: isWide ? 88.0 : 78.0,
+          shoulderWidth: isWide ? 12.8 : 11.8,
+          bendX: 20.0,
+          seed: 4.9,
+          growth: g1,
+        );
+      } else {
+        // Compact phone: slender gnarled taproots tucked cleanly in upper corners.
+        _addGnarledTaproot(
+          layers[1],
+          origin: Offset(a1.left + wingSpan1 * 0.34, a1.top - 6),
+          length: 48.0,
+          shoulderWidth: 8.2,
+          bendX: -6.0,
+          seed: 2.1,
+          growth: g1,
+        );
+        _addGnarledTaproot(
+          layers[1],
+          origin: Offset(a1.right - wingSpan1 * 0.34, a1.top - 6),
+          length: 46.0,
+          shoulderWidth: 7.8,
+          bendX: 6.0,
+          seed: 4.9,
+          growth: g1,
+        );
+      }
+
+      // Mid-side interwoven secondary root webs curving diagonally down-inward behind Layer 0.
+      _addOrganicRootBranch(
         layers[1],
-        origin: Offset(a1.left + 28, a1.bottom + 6),
-        ctrl1: Offset(a1.left + w * 0.14, a1.bottom - 20),
-        ctrl2: Offset(a1.left + w * 0.28, a1.bottom + 4),
-        tip: Offset(a1.left + w * 0.43, a1.bottom - 12),
-        baseWidth: 4.8,
-        tendrilScale: 0.72,
+        origin: Offset(a1.left - 6, a1.top + h * 0.44),
+        angle: isMedium ? 0.46 : 1.05,
+        length: isMedium
+            ? math.min(wingSpan1 * 0.86, 114.0)
+            : math.min(wingSpan1 * 0.72, 54.0),
+        baseWidth: isMedium ? 6.4 : 5.0,
+        curvature: isMedium ? 0.36 : 0.14,
+        gravityPull: isMedium ? 16.0 : 12.0,
+        wiggleAmp: isMedium ? 5.8 : 3.6,
+        depth: 1,
+        seed: 6.4,
         mirror: false,
         growth: g1,
       );
-      _addSinuousRootArch(
+      _addOrganicRootBranch(
         layers[1],
-        origin: Offset(a1.right - 28, a1.bottom + 6),
-        ctrl1: Offset(a1.right - w * 0.14, a1.bottom - 18),
-        ctrl2: Offset(a1.right - w * 0.28, a1.bottom + 4),
-        tip: Offset(a1.right - w * 0.43, a1.bottom - 12),
-        baseWidth: 4.8,
-        tendrilScale: 0.72,
+        origin: Offset(a1.right + 6, a1.top + h * 0.46),
+        angle: math.pi - (isMedium ? 0.48 : 1.05),
+        length: isMedium
+            ? math.min(wingSpan1 * 0.86, 114.0)
+            : math.min(wingSpan1 * 0.72, 54.0),
+        baseWidth: isMedium ? 6.4 : 5.0,
+        curvature: isMedium ? -0.36 : -0.14,
+        gravityPull: isMedium ? 16.0 : 12.0,
+        wiggleAmp: isMedium ? 5.8 : 3.6,
+        depth: 1,
+        seed: 8.6,
         mirror: true,
         growth: g1,
       );
-      _addLeafSprig(
+
+      // Creeping subterranean rhizome roots lacing along the bottom shelf.
+      _addOrganicRootBranch(
         layers[1],
-        origin: Offset(a1.left - 4, a1.top + h * 0.56),
-        tip: Offset(
-          a1.left + math.min(wingReach * 0.56, 84.0),
-          a1.top + h * 0.30,
-        ),
-        bend: -16,
-        leafPairs: 5,
-        leafSize: 15.0,
+        origin: Offset(a1.left + 26, a1.bottom + 6),
+        angle: isMedium ? -0.20 : -0.05,
+        length: math.min(w * (isMedium ? 0.32 : 0.24), 232.0),
+        baseWidth: isMedium ? 5.6 : 4.4,
+        curvature: isMedium ? 0.26 : 0.12,
+        gravityPull: isMedium ? 14.0 : 8.0,
+        wiggleAmp: isMedium ? 5.0 : 3.2,
+        depth: 1,
+        seed: 10.6,
+        mirror: false,
         growth: g1,
       );
-      _addLeafSprig(
+      _addOrganicRootBranch(
         layers[1],
-        origin: Offset(a1.right + 4, a1.top + h * 0.56),
-        tip: Offset(
-          a1.right - math.min(wingReach * 0.56, 84.0),
-          a1.top + h * 0.30,
-        ),
-        bend: 16,
-        leafPairs: 5,
-        leafSize: 15.0,
+        origin: Offset(a1.right - 26, a1.bottom + 6),
+        angle: math.pi + (isMedium ? 0.20 : 0.05),
+        length: math.min(w * (isMedium ? 0.32 : 0.24), 232.0),
+        baseWidth: isMedium ? 5.6 : 4.4,
+        curvature: isMedium ? -0.26 : -0.12,
+        gravityPull: isMedium ? 14.0 : 8.0,
+        wiggleAmp: isMedium ? 5.0 : 3.2,
+        depth: 1,
+        seed: 12.8,
+        mirror: true,
         growth: g1,
       );
     }
 
-    // --- LAYER 2 (Warm sienna clay): Fine meandering root webs along top & side margins ---
+    // --- LAYER 2 (Warm sienna clay): Creeping topsoil root runners & deep lateral webs ---
     final g2 = growth[2];
     if (g2 > 0.02) {
       final a2 = ap[2];
       if (isMedium) {
-        _addTrailingVine(
+        // Two sinuous shallow topsoil root runners hugging the upper earth rim
+        // from both sides with delicate trailing root hairs.
+        _addTopsoilRootRunner(
           layers[2],
-          p0: Offset(w * 0.28, a2.top - 5),
-          p1: Offset(w * 0.42, a2.top + 16),
-          p2: Offset(w * 0.58, a2.top + 14),
-          p3: Offset(w * 0.72, a2.top - 5),
-          leafCount: isWide ? 7 : 5,
-          leafSize: 13.0,
-          stemWidth: 1.8,
+          p0: Offset(a2.left + 58.0, a2.top - 5.0),
+          p1: Offset(w * 0.24, a2.top + 15.0),
+          p2: Offset(w * 0.38, a2.top + 6.0),
+          p3: Offset(w * 0.50, a2.top - 4.0),
+          baseWidth: 4.2,
+          hairCount: isWide ? 6 : 4,
+          seed: 3.1,
+          growth: g2,
+        );
+        _addTopsoilRootRunner(
+          layers[2],
+          p0: Offset(a2.right - 58.0, a2.top - 5.0),
+          p1: Offset(w * 0.76, a2.top + 14.0),
+          p2: Offset(w * 0.62, a2.top + 5.0),
+          p3: Offset(w * 0.50, a2.top - 4.0),
+          baseWidth: 4.0,
+          hairCount: isWide ? 6 : 4,
+          seed: 6.7,
           growth: g2,
         );
       }
-      _addRootHairTuft(
+      _addOrganicRootBranch(
         layers[2],
-        Offset(a2.left - 4, a2.bottom - h * 0.24),
-        -0.42,
-        math.min(wingReach * 0.48, 68.0),
+        origin: Offset(a2.left - 5, a2.bottom - h * (isMedium ? 0.34 : 0.24)),
+        angle: isMedium ? 0.24 : 0.62,
+        length: isMedium
+            ? math.min(wingReach * 0.58, 86.0)
+            : math.min(wingReach * 0.42, 42.0),
+        baseWidth: isMedium ? 4.6 : 3.8,
+        curvature: isMedium ? 0.36 : 0.16,
+        gravityPull: isMedium ? 14.0 : 8.0,
+        wiggleAmp: isMedium ? 5.0 : 3.0,
+        depth: 1,
+        seed: 14.2,
+        mirror: false,
         growth: g2,
       );
-      _addRootHairTuft(
+      _addOrganicRootBranch(
         layers[2],
-        Offset(a2.right + 4, a2.bottom - h * 0.24),
-        math.pi + 0.42,
-        math.min(wingReach * 0.48, 68.0),
+        origin: Offset(a2.right + 5, a2.bottom - h * (isMedium ? 0.34 : 0.24)),
+        angle: math.pi - (isMedium ? 0.24 : 0.62),
+        length: isMedium
+            ? math.min(wingReach * 0.58, 86.0)
+            : math.min(wingReach * 0.42, 42.0),
+        baseWidth: isMedium ? 4.6 : 3.8,
+        curvature: isMedium ? -0.36 : -0.16,
+        gravityPull: isMedium ? 14.0 : 8.0,
+        wiggleAmp: isMedium ? 5.0 : 3.0,
+        depth: 1,
+        seed: 16.7,
+        mirror: true,
         growth: g2,
       );
     }
 
-    // --- LAYER 3 & 4 (Ochre-terracotta & sandy parchment): Delicate root hairs & fine sprouts ---
+    // --- LAYER 3 (Ochre-terracotta): Delicate descending root skeins & soil filaments ---
     final g3 = growth[3];
     if (g3 > 0.02) {
       final a3 = ap[3];
-      _addRootHairTuft(
+      _addOrganicRootBranch(
         layers[3],
-        Offset(a3.left + 12, a3.bottom + 3),
-        -math.pi * 0.30,
-        40.0,
+        origin: Offset(a3.left + 14, a3.top - 5),
+        angle: isMedium ? 1.06 : 1.32,
+        length: isMedium
+            ? math.min(wingReach * 0.54, 68.0)
+            : math.min(wingReach * 0.42, 40.0),
+        baseWidth: isMedium ? 3.8 : 3.0,
+        curvature: isMedium ? -0.26 : -0.10,
+        gravityPull: isMedium ? 10.0 : 6.0,
+        wiggleAmp: isMedium ? 4.4 : 2.8,
+        depth: 1,
+        seed: 18.3,
+        mirror: false,
+        growth: g3,
+      );
+      _addOrganicRootBranch(
+        layers[3],
+        origin: Offset(a3.right - 14, a3.top - 5),
+        angle: math.pi - (isMedium ? 1.06 : 1.32),
+        length: isMedium
+            ? math.min(wingReach * 0.54, 68.0)
+            : math.min(wingReach * 0.42, 40.0),
+        baseWidth: isMedium ? 3.8 : 3.0,
+        curvature: isMedium ? 0.26 : 0.10,
+        gravityPull: isMedium ? 10.0 : 6.0,
+        wiggleAmp: isMedium ? 4.4 : 2.8,
+        depth: 1,
+        seed: 20.5,
+        mirror: true,
         growth: g3,
       );
       _addRootHairTuft(
         layers[3],
-        Offset(a3.right - 12, a3.bottom + 3),
-        -math.pi * 0.70,
-        40.0,
+        Offset(a3.left + 14, a3.bottom + 3),
+        -math.pi * (isMedium ? 0.24 : 0.12),
+        isMedium ? 44.0 : 28.0,
         growth: g3,
       );
-      _addLeafSprig(
+      _addRootHairTuft(
         layers[3],
-        origin: Offset(a3.left + 10, a3.top - 3),
-        tip: Offset(a3.left + math.min(wingReach * 0.46, 62.0), a3.top + 30),
-        bend: 10,
-        leafPairs: 4,
-        leafSize: 11.0,
-        growth: g3,
-      );
-      _addLeafSprig(
-        layers[3],
-        origin: Offset(a3.right - 10, a3.top - 3),
-        tip: Offset(a3.right - math.min(wingReach * 0.46, 62.0), a3.top + 30),
-        bend: -10,
-        leafPairs: 4,
-        leafSize: 11.0,
+        Offset(a3.right - 14, a3.bottom + 3),
+        -math.pi * (isMedium ? 0.76 : 0.88),
+        isMedium ? 44.0 : 28.0,
         growth: g3,
       );
     }
 
+    // --- LAYER 4 (Innermost sandy parchment): Ultra-fine mycorrhizal root threads ---
     final g4 = growth[4];
     if (g4 > 0.02) {
       final a4 = ap[4];
       _addRootHairTuft(
         layers[4],
-        Offset(a4.left + 28, a4.bottom + 2),
-        -math.pi * 0.34,
-        28.0,
+        Offset(a4.left + 18, a4.top - 3),
+        math.pi * (isMedium ? 0.34 : 0.44),
+        isMedium ? 30.0 : 20.0,
         growth: g4,
       );
       _addRootHairTuft(
         layers[4],
-        Offset(a4.right - 28, a4.bottom + 2),
-        -math.pi * 0.66,
-        28.0,
+        Offset(a4.right - 18, a4.top - 3),
+        math.pi * (isMedium ? 0.66 : 0.56),
+        isMedium ? 30.0 : 20.0,
+        growth: g4,
+      );
+      _addRootHairTuft(
+        layers[4],
+        Offset(a4.left + 26, a4.bottom + 3),
+        -math.pi * (isMedium ? 0.28 : 0.10),
+        isMedium ? 28.0 : 18.0,
+        growth: g4,
+      );
+      _addRootHairTuft(
+        layers[4],
+        Offset(a4.right - 26, a4.bottom + 3),
+        -math.pi * (isMedium ? 0.72 : 0.90),
+        isMedium ? 28.0 : 18.0,
         growth: g4,
       );
     }
@@ -4206,39 +4419,93 @@ abstract final class _PsaligrafiBotanicalBuilder {
     path.close();
   }
 
-  /// Adds a sweeping, organically sinuous perennial root arch with curling
-  /// intertwined secondary rootlets and delicate tendrils.
-  static void _addSinuousRootArch(
+  /// Biases a travel angle gently toward downward gravity (`+y`) without angle-wrap seams.
+  static double _pullAngleDownward(double angle, double pull) {
+    final vx = math.cos(angle);
+    final vy = math.sin(angle) + pull;
+    return math.atan2(vy, vx);
+  }
+
+  /// Adds an organically gnarled, flared, recursively dichotomous subterranean
+  /// tree-root network (`depth: 0` primary buttress -> `1` secondary forks ->
+  /// `2` tertiary curling rootlets).
+  static void _addOrganicRootBranch(
     Path path, {
     required Offset origin,
-    required Offset ctrl1,
-    required Offset ctrl2,
-    required Offset tip,
+    required double angle,
+    required double length,
     required double baseWidth,
-    required double tendrilScale,
+    required double curvature,
+    required double gravityPull,
+    required double wiggleAmp,
+    required int depth,
+    required double seed,
     required bool mirror,
     double growth = 1.0,
   }) {
-    if (growth <= 0.02) return;
-    final maxT = growth >= 0.999 ? 1.0 : (growth / 0.76).clamp(0.0, 1.0);
-    const int steps = 22;
+    if (growth <= 0.02 || length < 4.0 || baseWidth < 0.5) return;
+
+    const double stemEnd = 0.72;
+    final maxT = growth >= 0.999 ? 1.0 : (growth / stemEnd).clamp(0.0, 1.0);
+    if (maxT <= 0.02) return;
+
+    final int steps = depth == 0 ? 20 : (depth == 1 ? 14 : 10);
+
+    Offset sampleSpine(double t) {
+      final dirAng = angle + curvature * t;
+      final midAng = angle + curvature * t * 0.5;
+      final bx = origin.dx + math.cos(midAng) * (length * t);
+      final by =
+          origin.dy + math.sin(midAng) * (length * t) + gravityPull * t * t;
+      final perpX = -math.sin(dirAng);
+      final perpY = math.cos(dirAng);
+      final meander =
+          wiggleAmp *
+          (math.sin(t * math.pi * 2.4 + seed) * math.sin(t * math.pi * 0.92) +
+              0.36 * math.sin(t * math.pi * 5.1 + seed * 1.7) * t);
+      return Offset(bx + perpX * meander, by + perpY * meander);
+    }
+
+    final pts = List<Offset>.generate(
+      steps + 1,
+      (i) => sampleSpine((i / steps) * maxT),
+      growable: false,
+    );
+
     final top = <Offset>[];
     final bot = <Offset>[];
     final widthScale = 0.45 + 0.55 * maxT;
+    final endWidth = math.max(0.55, baseWidth * (depth == 0 ? 0.14 : 0.20));
+
     for (int i = 0; i <= steps; i++) {
       final u = i / steps;
       final t = u * maxT;
-      final pt = _cubicPoint(origin, ctrl1, ctrl2, tip, t);
-      final tan = _cubicTangent(origin, ctrl1, ctrl2, tip, t);
-      final gnarl = 1.0 + 0.14 * math.sin(t * math.pi * 5.0);
+      final prev = pts[math.max(0, i - 1)];
+      final next = pts[math.min(steps, i + 1)];
+      final dx = next.dx - prev.dx;
+      final dy = next.dy - prev.dy;
+      final dLen = math.max(1e-4, math.sqrt(dx * dx + dy * dy));
+      final tx = dx / dLen;
+      final ty = dy / dLen;
+
+      // Muscular root-collar buttress flare at base + gnarled bark knuckles.
+      double flare = 1.0;
+      if (t < 0.28) {
+        final f = 1.0 - (t / 0.28);
+        flare = 1.0 + (depth == 0 ? 0.92 : 0.38) * f * f * f;
+      }
+      final knuckle = 1.0 + 0.13 * math.sin(t * math.pi * 4.6 + seed);
       final halfW =
-          ui.lerpDouble(baseWidth, 0.85, math.pow(u, 0.85).toDouble())! *
+          ui.lerpDouble(baseWidth, endWidth, math.pow(u, 0.76).toDouble())! *
           0.5 *
-          gnarl *
+          flare *
+          knuckle *
           widthScale;
-      top.add(Offset(pt.dx + tan.dy * halfW, pt.dy - tan.dx * halfW));
-      bot.add(Offset(pt.dx - tan.dy * halfW, pt.dy + tan.dx * halfW));
+
+      top.add(Offset(pts[i].dx + ty * halfW, pts[i].dy - tx * halfW));
+      bot.add(Offset(pts[i].dx - ty * halfW, pts[i].dy + tx * halfW));
     }
+
     path.moveTo(top.first.dx, top.first.dy);
     for (int i = 1; i < top.length; i++) {
       path.lineTo(top[i].dx, top[i].dy);
@@ -4248,67 +4515,311 @@ abstract final class _PsaligrafiBotanicalBuilder {
     }
     path.close();
 
-    const int branches = 7;
-    for (int i = 0; i < branches; i++) {
-      final t = 0.12 + (i / (branches - 1)) * 0.78;
-      final gBranch = _unfurlAfterStem(growth, t);
-      if (gBranch <= 0.02) continue;
-
-      final pt = _cubicPoint(origin, ctrl1, ctrl2, tip, t);
-      final tan = _cubicTangent(origin, ctrl1, ctrl2, tip, t);
-      final mainAng = math.atan2(tan.dy, tan.dx);
-      final side = (i.isEven ? 1.0 : -1.0) * (mirror ? -1.0 : 1.0);
-      final spreadAng = mainAng + side * (0.64 + (i % 3) * 0.14);
-      final len = (34.0 - i * 2.4) * tendrilScale;
-
-      final bEnd = Offset(
-        pt.dx + math.cos(spreadAng) * len,
-        pt.dy + math.sin(spreadAng) * len,
+    if (depth >= 2) {
+      // Fine forked curling root-hair wisp near the tertiary tip.
+      final gTipFork = _unfurlAfterStem(
+        growth,
+        0.64,
+        stemEnd: stemEnd,
+        span: 0.28,
       );
-      final bCtrl1 = Offset(
-        pt.dx + math.cos(spreadAng - side * 0.45) * len * 0.45,
-        pt.dy + math.sin(spreadAng - side * 0.45) * len * 0.45,
-      );
-      final bCtrl2 = Offset(
-        pt.dx + math.cos(spreadAng + side * 0.42) * len * 0.80,
-        pt.dy + math.sin(spreadAng + side * 0.42) * len * 0.80,
-      );
-      final w0 = (baseWidth * (0.46 - t * 0.24)).clamp(1.5, 3.6);
-      _addTaperedCurve(
-        path,
-        pt,
-        bCtrl1,
-        bCtrl2,
-        bEnd,
-        w0,
-        0.55,
-        steps: 12,
-        maxT: gBranch,
-      );
-
-      if (i < 6 && gBranch > 0.52) {
-        final gFork = ((gBranch - 0.52) / 0.48).clamp(0.0, 1.0);
-        final forkPt = _cubicPoint(pt, bCtrl1, bCtrl2, bEnd, 0.50);
-        final forkAng = spreadAng + side * 0.58;
-        final forkLen = len * 0.54;
-        final forkEnd = Offset(
-          forkPt.dx + math.cos(forkAng) * forkLen,
-          forkPt.dy + math.sin(forkAng) * forkLen,
+      if (gTipFork > 0.05) {
+        final pA = sampleSpine(0.62);
+        final pB = sampleSpine(0.68);
+        final ang = math.atan2(pB.dy - pA.dy, pB.dx - pA.dx);
+        final side = mirror ? -1.0 : 1.0;
+        final wispAng = _pullAngleDownward(ang + side * 0.48, 0.22);
+        final wispLen = math.max(8.0, length * 0.42);
+        final wispEnd = Offset(
+          pA.dx + math.cos(wispAng) * wispLen,
+          pA.dy + math.sin(wispAng) * wispLen,
         );
-        final forkCtrl = Offset(
-          forkPt.dx + math.cos(forkAng - side * 0.35) * forkLen * 0.55,
-          forkPt.dy + math.sin(forkAng - side * 0.35) * forkLen * 0.55,
+        final wispCtrl = Offset(
+          pA.dx + math.cos(wispAng - side * 0.34) * wispLen * 0.55,
+          pA.dy + math.sin(wispAng - side * 0.34) * wispLen * 0.55,
         );
         _addTaperedCurve(
           path,
-          forkPt,
-          forkCtrl,
-          forkEnd,
-          forkEnd,
-          w0 * 0.52,
-          0.45,
-          steps: 8,
-          maxT: gFork,
+          pA,
+          wispCtrl,
+          wispEnd,
+          wispEnd,
+          math.max(0.95, baseWidth * 0.46),
+          0.42,
+          steps: 6,
+          maxT: gTipFork,
+        );
+      }
+      return;
+    }
+
+    // Dichotomous & acute lateral root forks curving downward into the earth.
+    final forkSpecs = depth == 0
+        ? const [
+            (0.24, 1.0, 0.52, 0.54, 0.56),
+            (0.45, -1.0, 0.42, 0.66, 0.68), // Major dichotomous sister claw
+            (0.66, 1.0, 0.48, 0.48, 0.48),
+            (0.82, -1.0, 0.44, 0.38, 0.44),
+          ]
+        : const [
+            (0.32, 1.0, 0.50, 0.52, 0.56),
+            (0.62, -1.0, 0.46, 0.44, 0.50),
+            (0.84, 1.0, 0.42, 0.34, 0.45),
+          ];
+
+    for (int i = 0; i < forkSpecs.length; i++) {
+      final (t, rawSide, spread, lenRatio, widthRatio) = forkSpecs[i];
+      final childG = _unfurlAfterStem(growth, t, stemEnd: stemEnd, span: 0.28);
+      if (childG <= 0.02) continue;
+
+      final pt = sampleSpine(t);
+      final ptAhead = sampleSpine((t + 0.03).clamp(0.0, 1.0));
+      final parentAng = math.atan2(ptAhead.dy - pt.dy, ptAhead.dx - pt.dx);
+      final side = rawSide * (mirror ? -1.0 : 1.0);
+      final childAng = _pullAngleDownward(parentAng + side * spread, 0.26);
+      final localW = ui.lerpDouble(
+        baseWidth,
+        endWidth,
+        math.pow(t, 0.76).toDouble(),
+      )!;
+      // Embed child collar slightly inside parent bark for seamless Y-junctions.
+      final childOrigin = Offset(
+        pt.dx - math.cos(childAng) * (localW * 0.22),
+        pt.dy - math.sin(childAng) * (localW * 0.22),
+      );
+      _addOrganicRootBranch(
+        path,
+        origin: childOrigin,
+        angle: childAng,
+        length: length * (1.0 - t * 0.35) * lenRatio,
+        baseWidth: math.max(1.1, localW * widthRatio),
+        curvature: -side * (0.28 + (i % 2) * 0.14),
+        gravityPull: gravityPull * 0.52,
+        wiggleAmp: wiggleAmp * 0.62,
+        depth: depth + 1,
+        seed: seed + 1.9 * (i + 1),
+        mirror: !mirror,
+        growth: childG,
+      );
+    }
+  }
+
+  /// Adds a sculptural heirloom taproot descending from the upper soil rim,
+  /// with a swollen gnarled shoulder tapering into a curling rat-tail tip,
+  /// a subtle lower split root, and delicate lateral root-hair filaments.
+  static void _addGnarledTaproot(
+    Path path, {
+    required Offset origin,
+    required double length,
+    required double shoulderWidth,
+    required double bendX,
+    required double seed,
+    double growth = 1.0,
+  }) {
+    if (growth <= 0.02) return;
+    const double stemEnd = 0.74;
+    final maxT = growth >= 0.999 ? 1.0 : (growth / stemEnd).clamp(0.0, 1.0);
+    if (maxT <= 0.02) return;
+
+    const int steps = 22;
+    Offset sampleCenter(double t) {
+      final sx =
+          origin.dx +
+          bendX * math.sin(t * math.pi * 1.15) * t +
+          3.2 * math.sin(t * math.pi * 3.1 + seed) * t;
+      final sy = origin.dy + length * t;
+      return Offset(sx, sy);
+    }
+
+    final pts = List<Offset>.generate(
+      steps + 1,
+      (i) => sampleCenter((i / steps) * maxT),
+      growable: false,
+    );
+
+    final top = <Offset>[];
+    final bot = <Offset>[];
+    final widthScale = 0.45 + 0.55 * maxT;
+
+    for (int i = 0; i <= steps; i++) {
+      final u = i / steps;
+      final t = u * maxT;
+      final prev = pts[math.max(0, i - 1)];
+      final next = pts[math.min(steps, i + 1)];
+      final dx = next.dx - prev.dx;
+      final dy = next.dy - prev.dy;
+      final dLen = math.max(1e-4, math.sqrt(dx * dx + dy * dy));
+      final tx = dx / dLen;
+      final ty = dy / dLen;
+
+      // Broad flared soil crown -> fleshy tapered body -> slender rat-tail tip.
+      final bodyTaper = math.pow(1.0 - u, 1.48).toDouble();
+      final crownFlare = t < 0.16
+          ? 1.0 + 0.35 * math.pow(1.0 - t / 0.16, 2)
+          : 1.0;
+      final rings = 1.0 + 0.09 * math.sin(t * math.pi * 7.0 + seed);
+      final halfW =
+          (0.65 + (shoulderWidth - 0.65) * bodyTaper) *
+          0.5 *
+          crownFlare *
+          rings *
+          widthScale;
+
+      top.add(Offset(pts[i].dx + ty * halfW, pts[i].dy - tx * halfW));
+      bot.add(Offset(pts[i].dx - ty * halfW, pts[i].dy + tx * halfW));
+    }
+
+    path.moveTo(top.first.dx, top.first.dy);
+    for (int i = 1; i < top.length; i++) {
+      path.lineTo(top[i].dx, top[i].dy);
+    }
+    for (int i = bot.length - 1; i >= 0; i--) {
+      path.lineTo(bot[i].dx, bot[i].dy);
+    }
+    path.close();
+
+    // Upper shoulder lateral rootlet weaving diagonally outward toward the side
+    // corner root web (`+angle` from pi/2 heads left/outward for left taproots
+    // where bendX < 0, and `-angle` heads right/outward for right taproots).
+    final upperForkG = _unfurlAfterStem(
+      growth,
+      0.26,
+      stemEnd: stemEnd,
+      span: 0.26,
+    );
+    if (upperForkG > 0.02) {
+      final uOrigin = sampleCenter(0.26);
+      final outwardDir = bendX <= 0 ? 1.0 : -1.0;
+      _addOrganicRootBranch(
+        path,
+        origin: uOrigin,
+        angle: math.pi * 0.5 + outwardDir * 0.76,
+        length: length * 0.46,
+        baseWidth: shoulderWidth * 0.34,
+        curvature: -outwardDir * 0.22,
+        gravityPull: 12.0,
+        wiggleAmp: 3.4,
+        depth: 1,
+        seed: seed + 1.4,
+        mirror: outwardDir > 0,
+        growth: upperForkG,
+      );
+    }
+
+    // Secondary outward-splaying split leg off the lower taproot body (balancing
+    // the inward bend of the main taproot tip without intruding toward center text).
+    final forkG = _unfurlAfterStem(growth, 0.48, stemEnd: stemEnd, span: 0.26);
+    if (forkG > 0.02) {
+      final fOrigin = sampleCenter(0.48);
+      final forkSide = bendX >= 0 ? -1.0 : 1.0;
+      _addOrganicRootBranch(
+        path,
+        origin: fOrigin,
+        angle: math.pi * 0.5 + forkSide * 0.52,
+        length: length * 0.46,
+        baseWidth: shoulderWidth * 0.32,
+        curvature: -forkSide * 0.26,
+        gravityPull: 10.0,
+        wiggleAmp: 3.4,
+        depth: 1,
+        seed: seed + 3.7,
+        mirror: forkSide < 0,
+        growth: forkG,
+      );
+    }
+
+    // Fine undulating lateral root hairs emerging along both flanks of the taproot.
+    const int hairCount = 6;
+    for (int i = 0; i < hairCount; i++) {
+      final t = 0.20 + (i / (hairCount - 1)) * 0.62;
+      final hG = _unfurlAfterStem(growth, t, stemEnd: stemEnd, span: 0.26);
+      if (hG <= 0.02) continue;
+      final pt = sampleCenter(t);
+      final side = i.isEven ? 1.0 : -1.0;
+      final hairLen = (18.0 - i * 1.4) * (0.85 + 0.25 * math.sin(seed + i));
+      final ang = math.pi * 0.5 - side * (0.98 - t * 0.22);
+      final end = Offset(
+        pt.dx + math.cos(ang) * hairLen,
+        pt.dy + math.sin(ang) * hairLen + 5.0,
+      );
+      final c1 = Offset(
+        pt.dx + math.cos(ang - side * 0.25) * hairLen * 0.45,
+        pt.dy + math.sin(ang - side * 0.25) * hairLen * 0.45,
+      );
+      final c2 = Offset(
+        pt.dx + math.cos(ang + side * 0.22) * hairLen * 0.78,
+        pt.dy + math.sin(ang + side * 0.22) * hairLen * 0.78 + 3.5,
+      );
+      _addTaperedCurve(path, pt, c1, c2, end, 1.5, 0.45, steps: 8, maxT: hG);
+    }
+  }
+
+  /// Adds a shallow sinuous topsoil root runner arching along the upper earth
+  /// rim with irregular curling root-hair wisps trailing downward into the soil.
+  static void _addTopsoilRootRunner(
+    Path path, {
+    required Offset p0,
+    required Offset p1,
+    required Offset p2,
+    required Offset p3,
+    required double baseWidth,
+    required int hairCount,
+    required double seed,
+    double growth = 1.0,
+  }) {
+    if (growth <= 0.02) return;
+    const double stemEnd = 0.76;
+    final stemG = growth >= 0.999 ? 1.0 : (growth / stemEnd).clamp(0.0, 1.0);
+    _addTaperedCurve(
+      path,
+      p0,
+      p1,
+      p2,
+      p3,
+      baseWidth,
+      0.95,
+      steps: 20,
+      maxT: stemG,
+    );
+
+    for (int i = 0; i < hairCount; i++) {
+      final t = 0.14 + (i / math.max(1, hairCount - 1)) * 0.72;
+      final hG = _unfurlAfterStem(growth, t, stemEnd: stemEnd, span: 0.24);
+      if (hG <= 0.02) continue;
+
+      final pt = _cubicPoint(p0, p1, p2, p3, t);
+      final wave = 0.5 + 0.5 * math.sin(seed + i * 2.31);
+      final drop = (12.0 + wave * 12.0) * (1.0 - t * 0.35);
+      final drift = (i.isEven ? 1.0 : -1.0) * (5.0 + wave * 6.0);
+      final end = Offset(pt.dx + drift, pt.dy + drop);
+      final c1 = Offset(pt.dx - drift * 0.45, pt.dy + drop * 0.44);
+      final c2 = Offset(pt.dx + drift * 0.85, pt.dy + drop * 0.78);
+
+      _addTaperedCurve(
+        path,
+        pt,
+        c1,
+        c2,
+        end,
+        math.max(1.1, baseWidth * (0.44 - t * 0.16)),
+        0.42,
+        steps: 8,
+        maxT: hG,
+      );
+      if (i.isEven && hG > 0.56) {
+        final forkG = ((hG - 0.56) / 0.44).clamp(0.0, 1.0);
+        final fp = _cubicPoint(pt, c1, c2, end, 0.52);
+        final fEnd = Offset(fp.dx - drift * 0.72, fp.dy + drop * 0.42);
+        _addTaperedCurve(
+          path,
+          fp,
+          Offset.lerp(fp, fEnd, 0.5)!,
+          fEnd,
+          fEnd,
+          0.95,
+          0.38,
+          steps: 5,
+          maxT: forkG,
         );
       }
     }
@@ -4359,7 +4870,7 @@ abstract final class _PsaligrafiBotanicalBuilder {
     }
   }
 
-  /// Adds a delicate fan of fine subterranean root hairs.
+  /// Adds a delicate fan of fine wavy subterranean root hairs with forked tips.
   static void _addRootHairTuft(
     Path path,
     Offset origin,
@@ -4368,28 +4879,55 @@ abstract final class _PsaligrafiBotanicalBuilder {
     double growth = 1.0,
   }) {
     if (growth <= 0.02) return;
+    final mainG = growth >= 0.999 ? 1.0 : (growth / 0.78).clamp(0.0, 1.0);
     for (int i = -1; i <= 1; i++) {
-      final ang = baseAngle + i * 0.34;
-      final len = length * (i == 0 ? 1.0 : 0.76);
+      final ang = baseAngle + i * 0.38;
+      final len = length * (i == 0 ? 1.0 : 0.78);
+      final c1 = Offset(
+        origin.dx + math.cos(ang + (i.isEven ? 0.36 : -0.36)) * len * 0.42,
+        origin.dy + math.sin(ang + (i.isEven ? 0.36 : -0.36)) * len * 0.42,
+      );
+      final c2 = Offset(
+        origin.dx + math.cos(ang + (i.isEven ? -0.30 : 0.30)) * len * 0.78,
+        origin.dy + math.sin(ang + (i.isEven ? -0.30 : 0.30)) * len * 0.78,
+      );
       final tip = Offset(
         origin.dx + math.cos(ang) * len,
         origin.dy + math.sin(ang) * len,
       );
-      final ctrl = Offset(
-        origin.dx + math.cos(ang + (i.isEven ? 0.24 : -0.24)) * len * 0.52,
-        origin.dy + math.sin(ang + (i.isEven ? 0.24 : -0.24)) * len * 0.52,
-      );
       _addTaperedCurve(
         path,
         origin,
-        ctrl,
-        tip,
+        c1,
+        c2,
         tip,
         1.8,
-        0.5,
-        steps: 8,
-        maxT: growth,
+        0.45,
+        steps: 10,
+        maxT: mainG,
       );
+      if (i == 0) {
+        final fG = _unfurlAfterStem(growth, 0.56, stemEnd: 0.78, span: 0.22);
+        if (fG > 0.04) {
+          final fp = _cubicPoint(origin, c1, c2, tip, 0.56);
+          final fAng = ang + 0.46;
+          final fEnd = Offset(
+            fp.dx + math.cos(fAng) * (len * 0.42),
+            fp.dy + math.sin(fAng) * (len * 0.42),
+          );
+          _addTaperedCurve(
+            path,
+            fp,
+            Offset.lerp(fp, fEnd, 0.5)!,
+            fEnd,
+            fEnd,
+            1.0,
+            0.38,
+            steps: 5,
+            maxT: fG,
+          );
+        }
+      }
     }
   }
 
